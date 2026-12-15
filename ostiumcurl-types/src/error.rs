@@ -12,7 +12,7 @@ use vitrina::View;
 #[cfg(any(feature = "std", feature = "alloc"))]
 use crate::{ThinVec, Utf8Bytes, decimal::Decimal};
 
-/// Error returned when parsing a [`Decimal`](crate::Decimal) fails.
+/// Error returned when parsing a `Decimal` fails.
 #[derive(Debug, Clone, PartialEq, Error)]
 #[error("invalid decimal value: {0}")]
 pub struct ParseDecimalError(rust_decimal::Error);
