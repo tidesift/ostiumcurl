@@ -1,0 +1,29 @@
+[package]
+name = "ostiumcurl"
+version = "0.0.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/ostiumcurl"
+description = "Sans-I/O Rust client family for Ostium"
+keywords = ["ostium", "arbitrum", "rwa", "trading", "http"]
+categories = ["api-bindings", "network-programming", "no-std"]
+
+[features]
+default = ["std"]
+alloc = ["ostiumcurl-types/alloc", "ostiumcurl-proto/alloc"]
+std = ["ostiumcurl-types/std", "ostiumcurl-proto/std"]
+serde = ["ostiumcurl-types/serde", "ostiumcurl-proto/serde"]
+strict-serde = ["serde", "ostiumcurl-types/strict-serde", "ostiumcurl-proto/strict-serde"]
+
+[dependencies]
+ostiumcurl-proto.workspace = true
+ostiumcurl-types.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

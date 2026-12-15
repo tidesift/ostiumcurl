@@ -1,0 +1,50 @@
+<div align="center">
+
+<h1>ostiumcurl-proto</h1>
+
+[![GitHub][github-badge]][github-url]
+[![Crates.io][crates-badge]][crates-url]
+[![Docs.rs][docs-badge]][docs-url]
+[![CI][ci-badge]][ci-url]
+[![Coverage][codecov-badge]][codecov-url]
+[![License][license-badge]](#license)
+
+**Transport-blind Sans-I/O protocol core for Ostium.**
+
+Typed REST operations, WebSocket state machines, and protocol/signing codecs — no sockets, no async runtime, no system clock.
+
+</div>
+
+---
+
+## What it is
+
+`ostiumcurl-proto` is the transport-blind Sans-I/O protocol layer for Ostium. It owns no sockets,
+threads, async runtime, or system clock, allowing callers to drive the exact same protocol and
+signing logic across async/sync HTTP & WebSocket clients, WebAssembly, or deterministic offline
+tests.
+
+## MSRV
+
+MSRV: **1.95** (Edition 2024). The MSRV may be raised in a minor release.
+
+## License
+
+`ostiumcurl-proto` is under the terms of both the MIT license and the Apache License (Version 2.0).
+
+See [LICENSE-APACHE](../LICENSE-APACHE), [LICENSE-MIT](../LICENSE-MIT) for details.
+
+Copyright (c) 2026 TideSift Authors.
+
+[github-badge]: https://img.shields.io/badge/github-tidesift%2Fostiumcurl-7C2D12?style=flat-square&logo=github&logoColor=FB923C&labelColor=1B120D
+[crates-badge]: https://img.shields.io/crates/v/ostiumcurl-proto?style=flat-square&logo=rust&logoColor=FB923C&label=crates.io&labelColor=1B120D&color=EA580C
+[docs-badge]: https://img.shields.io/docsrs/ostiumcurl-proto?style=flat-square&logo=docsdotrs&logoColor=FB923C&label=docs.rs&labelColor=1B120D&color=C2410C
+[ci-badge]: https://img.shields.io/github/actions/workflow/status/tidesift/ostiumcurl/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=FB923C&label=ci&labelColor=1B120D
+[codecov-badge]: https://img.shields.io/codecov/c/github/tidesift/ostiumcurl?style=flat-square&logo=codecov&logoColor=F97316&label=coverage&labelColor=1B120D
+[license-badge]: https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-3F271B?style=flat-square&labelColor=1B120D
+
+[github-url]: https://github.com/tidesift/ostiumcurl
+[crates-url]: https://crates.io/crates/ostiumcurl-proto
+[docs-url]: https://docs.rs/ostiumcurl-proto
+[ci-url]: https://github.com/tidesift/ostiumcurl/actions/workflows/ci.yml
+[codecov-url]: https://app.codecov.io/gh/tidesift/ostiumcurl

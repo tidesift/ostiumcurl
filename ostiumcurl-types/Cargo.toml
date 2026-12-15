@@ -1,0 +1,28 @@
+[package]
+name = "ostiumcurl-types"
+version = "0.0.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/ostiumcurl-types"
+description = "Pure no_std wire data models and serde codecs for Ostium"
+keywords = ["ostium", "arbitrum", "rwa", "trading", "types"]
+categories = ["api-bindings", "data-structures", "no-std"]
+
+[features]
+default = ["std"]
+alloc = ["serde?/alloc"]
+std = ["serde?/std"]
+serde = ["dep:serde"]
+strict-serde = ["serde"]
+
+[dependencies]
+serde = { workspace = true, optional = true }
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]

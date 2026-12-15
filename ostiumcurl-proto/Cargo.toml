@@ -1,0 +1,28 @@
+[package]
+name = "ostiumcurl-proto"
+version = "0.0.1"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/ostiumcurl-proto"
+description = "Transport-blind Sans-I/O protocol layer for Ostium"
+keywords = ["ostium", "arbitrum", "rwa", "sans-io", "protocol"]
+categories = ["api-bindings", "network-programming", "no-std"]
+
+[features]
+default = ["std"]
+alloc = ["ostiumcurl-types/alloc"]
+std = ["ostiumcurl-types/std"]
+serde = ["ostiumcurl-types/serde"]
+strict-serde = ["serde", "ostiumcurl-types/strict-serde"]
+
+[dependencies]
+ostiumcurl-types.workspace = true
+
+[lints]
+workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
