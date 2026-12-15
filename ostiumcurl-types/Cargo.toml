@@ -12,13 +12,35 @@ categories = ["api-bindings", "data-structures", "no-std"]
 
 [features]
 default = ["std"]
-alloc = ["serde?/alloc"]
-std = ["serde?/std"]
-serde = ["dep:serde"]
+alloc = [
+  "packvec/alloc",
+  "vitrina/alloc",
+  "serde?/alloc",
+]
+std = [
+  "packvec/std",
+  "vitrina/std",
+  "rust_decimal/std",
+  "serde?/std",
+  "thiserror/std",
+]
+serde = [
+  "dep:serde",
+  "packvec/serde",
+  "rust_decimal/serde-str",
+]
 strict-serde = ["serde"]
 
 [dependencies]
+packvec.workspace = true
+rust_decimal.workspace = true
+thiserror.workspace = true
+vitrina.workspace = true
+
 serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["std"] }
 
 [lints]
 workspace = true
