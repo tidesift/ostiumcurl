@@ -1,3 +1,6 @@
+// `packvec::Utf8Bytes` has immutable `Eq`/`Ord`/`Hash`; its internal `UnsafeCell` is layout-only.
+#![allow(clippy::mutable_key_type)]
+
 use core::{mem::size_of, str::FromStr};
 use std::string::ToString;
 

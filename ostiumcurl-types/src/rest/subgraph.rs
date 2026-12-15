@@ -1,5 +1,8 @@
 //! Direct GraphQL subgraph request and response models (`POST /v1/subgraph/gn`).
 
+// `packvec::Utf8Bytes` has immutable `Eq`/`Ord`/`Hash`; its internal `UnsafeCell` is layout-only.
+#![allow(clippy::mutable_key_type)]
+
 use std::collections::BTreeMap;
 
 #[cfg(feature = "serde")]

@@ -1,5 +1,8 @@
 //! Parse, validation, and Builder REST API error models for Ostium.
 
+// `packvec::Utf8Bytes` has immutable `Eq`/`Ord`/`Hash`; its internal `UnsafeCell` is layout-only.
+#![allow(clippy::mutable_key_type)]
+
 #[cfg(any(feature = "std", feature = "alloc"))]
 use std::collections::BTreeMap;
 

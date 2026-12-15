@@ -5,6 +5,9 @@
 //! support arbitrary JSON key ordering (including payload fields arriving before `"type"`) via
 //! `no_std + alloc` value buffering without `serde(flatten)`.
 
+// `packvec::Utf8Bytes` has immutable `Eq`/`Ord`/`Hash`; its internal `UnsafeCell` is layout-only.
+#![allow(clippy::mutable_key_type)]
+
 use std::{boxed::Box, collections::BTreeMap, string::String};
 
 use vitrina::View;
