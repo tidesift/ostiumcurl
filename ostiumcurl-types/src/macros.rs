@@ -136,7 +136,7 @@ macro_rules! fixed_hex_bytes_newtype {
 
       /// Formats `self` into a lowercase `0x`-prefixed hexadecimal byte buffer.
       #[inline]
-      const fn to_hex_buf(&self) -> [u8; 2 + 2 * $len] {
+      const fn hex_buf(&self) -> [u8; 2 + 2 * $len] {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut out = [0_u8; 2 + 2 * $len];
         out[0] = b'0';
@@ -182,7 +182,7 @@ macro_rules! fixed_hex_bytes_newtype {
 
     impl core::fmt::Display for $name {
       fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let buf = self.to_hex_buf();
+        let buf = self.hex_buf();
         match core::str::from_utf8(&buf) {
           Ok(s) => f.write_str(s),
           Err(_) => unreachable!(),
@@ -249,7 +249,7 @@ macro_rules! fixed_hex_bytes_newtype {
         where
           S: Serializer,
         {
-          let buf = self.to_hex_buf();
+          let buf = self.hex_buf();
           match core::str::from_utf8(&buf) {
             Ok(s) => serializer.serialize_str(s),
             Err(_) => unreachable!(),
