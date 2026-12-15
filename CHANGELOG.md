@@ -12,3 +12,4 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 ### Added
 
 - Initialize the three-crate `ostiumcurl` workspace (`ostiumcurl-types`, `ostiumcurl-proto`, `ostiumcurl`) and CI workflows.
+- Implement Layer 0 `ostiumcurl-types` (`no_std` with independent `alloc` and `std` feature tiers, `serde` and `strict-serde` codecs, native `packvec` `ThinVec<T>` and `Utf8Bytes`, lossless `Decimal`, precision-scaled Solidity types `Uint256`/`Price18`/`UsdcAmount6`/`Leverage2`/`Bps4`, EVM hex primitives, closed and open enums including `AssetGroup` and `CancelReason`, Builder REST/subgraph/legacy models, WebSocket `/v1/prices/stream` frames with out-of-order key buffering, and Arbitrum contract ABI parameter structs).
