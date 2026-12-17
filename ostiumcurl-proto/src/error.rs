@@ -2,6 +2,9 @@
 //! for Ostium.
 
 #[cfg(any(feature = "std", feature = "alloc"))]
+use std::boxed::Box;
+
+#[cfg(any(feature = "std", feature = "alloc"))]
 use ostiumcurl_types::{BuilderApiErrorBody, Utf8Bytes, ws::WsErrorFrame};
 use ostiumcurl_types::{
   ChainId, EvmAddress, InvalidBpsError, InvalidChainIdError, InvalidHexError,
@@ -169,13 +172,21 @@ pub enum DecodeError {
   Json(#[from] JsonError),
   /// Structured Ostium Builder API error response.
   #[error("{0}")]
-  Api(#[from] ApiErrorResponse),
+  Api(#[from] Box<ApiErrorResponse>),
   /// Non-2xx HTTP status with an unstructured response body.
   #[error("{0}")]
   HttpStatus(#[from] HttpStatusError),
   /// Expected UTF-8 payload contained invalid bytes.
   #[error("invalid UTF-8 payload: {0}")]
   InvalidUtf8(Utf8Bytes),
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl From<ApiErrorResponse> for DecodeError {
+  #[inline]
+  fn from(err: ApiErrorResponse) -> Self {
+    Self::Api(Box::new(err))
+  }
 }
 
 /// Error returned by the zero-crypto Ostium EIP-712 signing seam.

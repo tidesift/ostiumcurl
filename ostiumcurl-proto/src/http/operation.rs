@@ -152,7 +152,7 @@ pub fn decode_ostium_error<C: JsonCodec>(
     if let Some(id) = request_id {
       err = err.with_request_id(id);
     }
-    return DecodeError::Api(err);
+    return DecodeError::from(err);
   }
   DecodeError::HttpStatus(HttpStatusError::from_bytes(status, body))
 }
