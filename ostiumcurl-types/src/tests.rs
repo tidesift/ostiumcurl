@@ -6,12 +6,12 @@ use std::string::ToString;
 
 use crate::{
   Bps4, BuilderFee, CancelReason, ChainId, ClientMode, ContractTradeType, Decimal, DelegationAuth,
-  Erc2612Permit, EvmAddress, EvmSignature65, FeedId, IntentStatus, InvalidHexError, Leverage2,
-  LimitOrderKind, OnboardRequirement, OnboardStatus, OpenLimitOrder, OpenOrderType,
-  OrderIntentKind, PairId, ParseUintError, PendingAutomationOrder, PendingMarketOrderV2,
-  PendingRemoveCollateral, Price18, ScheduleId, ServiceHealth, SignedStringI64, StringI128,
-  StringU64, ThinVec, TimestampMs, TimestampSec, Trade, TradeInfo, TradeSlotIndex, TxHash, Uint256,
-  UsdcAmount6, UserOpHash, Utf8Bytes, WsAckFor,
+  Erc2612Permit, EvmAddress, EvmSignature65, FeedId, IntentStatus, InvalidHexError,
+  InvalidHexLength, Leverage2, LimitOrderKind, OnboardRequirement, OnboardStatus, OpenLimitOrder,
+  OpenOrderType, OrderIntentKind, PairId, ParseUintError, PendingAutomationOrder,
+  PendingMarketOrderV2, PendingRemoveCollateral, Price18, ScheduleId, ServiceHealth,
+  SignedStringI64, StringI128, StringU64, ThinVec, TimestampMs, TimestampSec, Trade, TradeInfo,
+  TradeSlotIndex, TxHash, Uint256, UsdcAmount6, UserOpHash, Utf8Bytes, WsAckFor,
   contracts::{
     CLOSE_INTENT_TYPE_STRING, ERC2612_PERMIT_TYPE_STRING, OPEN_INTENT_TYPE_STRING,
     OSTIUM_ATOMIC_TRADING_DOMAIN_NAME, OSTIUM_DELEGATION_TYPE_STRING, OSTIUM_DELEGATION_TYPEHASH,
@@ -473,7 +473,313 @@ fn contract_abi_structs_core() {
     sig,
   );
   assert_eq!(permit.value(), Uint256::MAX);
+  assert_eq!(permit.r(), [0xaa; 32]);
+  assert_eq!(permit.s(), [0xbb; 32]);
   assert_eq!(permit.v(), 28);
+  assert!(!BuilderFee::new(trader, 25).is_none());
+  assert!(!BuilderFee::new(EvmAddress::ZERO, 1).is_none());
+}
+
+#[test]
+fn core_decimal_scaled_hex_ids_and_enums_exhaustive() {
+  // Decimal parts, conversions, and arithmetic.
+  let from_parts = Decimal::from_parts(12_345, 0, 0, true, 2);
+  assert_eq!(from_parts.to_string(), "-123.45");
+  assert_eq!(
+    Decimal::try_from("12.34").unwrap(),
+    Decimal::from_str_exact("12.34").unwrap()
+  );
+  assert!(Decimal::try_from("not-a-num").is_err());
+  assert_eq!(Decimal::from(1_u8), Decimal::ONE);
+  assert_eq!(Decimal::from(10_u16), Decimal::TEN);
+  assert_eq!(Decimal::from(10_u64), Decimal::TEN);
+  assert_eq!(Decimal::from(-1_i8), -Decimal::ONE);
+  assert_eq!(Decimal::from(-10_i16), -Decimal::TEN);
+  assert_eq!(Decimal::from(5_i32), Decimal::from(5_u32));
+  assert_eq!(Decimal::from(-5_i64), -Decimal::from(5_u32));
+  assert_eq!(Decimal::ONE + Decimal::TEN, Decimal::from(11_u32));
+  assert_eq!(Decimal::TEN - Decimal::ONE, Decimal::from(9_u32));
+
+  // Uint256 & Price18 bytes, conversions, Debug, and boundary checks.
+  let raw32 = [0x12_u8; 32];
+  assert_eq!(Uint256::from_be_bytes(raw32).to_be_bytes(), raw32);
+  assert_eq!(
+    Uint256::from_u128(u128::from(u64::MAX) + 1).try_to_u64(),
+    None
+  );
+  assert!(!Uint256::ONE.is_zero());
+  assert_eq!(Uint256::from(42_u64).try_to_u64(), Some(42));
+  assert_eq!(Uint256::from(42_u128).try_to_u128(), Some(42));
+  assert_eq!(std::format!("{:?}", Uint256::ONE), "Uint256(1)");
+
+  let raw24 = [0x01_u8; 24];
+  assert_eq!(Price18::from_be_bytes(raw24).to_be_bytes(), raw24);
+  let one_eth = Price18::from_u128(1_000_000_000_000_000_000);
+  assert_eq!(one_eth, Price18::from(1_000_000_000_000_000_000_u128));
+  assert_eq!(one_eth.to_decimal().unwrap().normalize(), Decimal::ONE);
+  assert_eq!(Price18::MAX.try_to_u128(), None);
+  assert_eq!(Price18::MAX.to_decimal(), None);
+  assert!(Price18::ZERO.is_zero());
+  assert_eq!(std::format!("{:?}", Price18::ZERO), "Price18(0)");
+
+  // UsdcAmount6, Leverage2, Bps4, SignedStringI64, StringU64, StringI128 conversions & Display.
+  let usdc = UsdcAmount6::from(25_000_000_u128);
+  assert_eq!(usdc.get(), 25_000_000);
+  assert_eq!(u128::from(usdc), 25_000_000);
+  assert_eq!(usdc.to_string(), "25000000");
+  assert_eq!(UsdcAmount6::from_str("25000000").unwrap(), usdc);
+  assert!(UsdcAmount6::from_str("bad").is_err());
+
+  let lev = Leverage2::from(500_u32);
+  assert_eq!(u32::from(lev), 500);
+  assert_eq!(lev.to_string(), "500");
+  assert_eq!(Leverage2::from_str("500").unwrap(), lev);
+  assert!(Leverage2::from_str("bad").is_err());
+
+  let bps = Bps4::new(500);
+  assert_eq!(Bps4::try_new(500).unwrap(), bps);
+  assert!(Bps4::try_new_nonzero(10_001).is_err());
+  assert_eq!(Bps4::from(500_u16), bps);
+  assert_eq!(u16::from(bps), 500);
+  assert_eq!(bps.to_string(), "500");
+  assert_eq!(Bps4::from_str("500").unwrap(), bps);
+  assert!(Bps4::from_str("bad").is_err());
+
+  let s64 = SignedStringI64::from(-42_i64);
+  assert_eq!(i64::from(s64), -42);
+  assert_eq!(s64.to_string(), "-42");
+
+  let u64s = StringU64::from(99_u64);
+  assert_eq!(u64::from(u64s), 99);
+  assert_eq!(u64s.to_string(), "99");
+
+  let i128s = StringI128::from(-7_i128);
+  assert!(i128s.is_negative());
+  assert!(!StringI128::new(7).is_negative());
+  assert_eq!(i128::from(i128s), -7);
+  assert_eq!(i128s.to_string(), "-7");
+
+  // InvalidHexLength display & parse_fixed_hex low-nibble error + uppercase 0X prefix.
+  let len_err = InvalidHexLength::new(40, 4);
+  assert_eq!(len_err.expected(), 40);
+  assert_eq!(len_err.actual(), 4);
+  assert_eq!(len_err.to_string(), "expected 40 hex digits, got 4");
+  assert!(
+    InvalidHexError::InvalidLength(len_err)
+      .to_string()
+      .contains("expected 40 hex digits, got 4")
+  );
+  assert_eq!(
+    EvmAddress::from_hex("0x0z00000000000000000000000000000000000000").unwrap_err(),
+    InvalidHexError::InvalidChar
+  );
+  assert_eq!(
+    EvmAddress::from_hex("0X0000000000000000000000000000000000000000").unwrap(),
+    EvmAddress::ZERO
+  );
+
+  // fixed_hex_bytes_newtype! generated impls on EvmAddress.
+  let raw20 = [0xab_u8; 20];
+  let addr = EvmAddress::new(raw20);
+  assert_eq!(addr.as_bytes(), &raw20);
+  assert_eq!(addr.into_bytes(), raw20);
+  assert_eq!(EvmAddress::default(), EvmAddress::ZERO);
+  assert_eq!(EvmAddress::from(raw20), addr);
+  assert_eq!(<[u8; 20]>::from(addr), raw20);
+  assert_eq!(addr.as_ref(), &raw20[..]);
+  assert!(std::format!("{addr:?}").starts_with("EvmAddress(0x"));
+  assert_eq!(
+    EvmAddress::try_from("0x0000000000000000000000000000000000000000").unwrap(),
+    EvmAddress::ZERO
+  );
+  assert_eq!(
+    EvmAddress::try_from(Utf8Bytes::from_static(
+      "0x0000000000000000000000000000000000000000"
+    ))
+    .unwrap(),
+    EvmAddress::ZERO
+  );
+
+  // ChainId, PairId, ScheduleId, TradeSlotIndex, TimestampSec, TimestampMs conversions & Display.
+  assert_eq!(ChainId::try_from(42_161_u64).unwrap(), ChainId::ArbitrumOne);
+  assert!(ChainId::try_from(1_u64).is_err());
+  assert_eq!(u64::from(ChainId::ArbitrumSepolia), 421_614);
+  assert_eq!(ChainId::ArbitrumOne.to_string(), "42161");
+  assert_eq!(ChainId::from_str("42161").unwrap(), ChainId::ArbitrumOne);
+  assert_eq!(ChainId::from_str("1").unwrap_err().chain_id(), 1);
+  assert_eq!(ChainId::from_str("abc").unwrap_err().chain_id(), 0);
+  assert_eq!(
+    ChainId::ArbitrumOne.ws_price_stream_url(),
+    "wss://builder.prod.bedrock.ostium.io/v1/prices/stream"
+  );
+  assert_eq!(
+    ChainId::ArbitrumSepolia.ws_price_stream_url(),
+    "wss://builder.stage.bedrock.ostium.io/v1/prices/stream"
+  );
+  assert_eq!(
+    ChainId::ArbitrumSepolia.builder_host(),
+    "https://builder.stage.bedrock.ostium.io"
+  );
+
+  let pid = PairId::from(7_u16);
+  assert_eq!(u16::from(pid), 7);
+  assert_eq!(pid.to_string(), "7");
+
+  let sid = ScheduleId::new(15);
+  assert_eq!(ScheduleId::from(15_u32), sid);
+  assert_eq!(u32::from(sid), 15);
+  assert_eq!(sid.to_string(), "15");
+
+  let slot = TradeSlotIndex::from(3_u8);
+  assert_eq!(u8::from(slot), 3);
+  assert_eq!(slot.to_string(), "3");
+
+  assert!(TimestampSec::ZERO.is_zero());
+  let tsec = TimestampSec::from(100_i64);
+  assert!(!tsec.is_zero());
+  assert_eq!(i64::from(tsec), 100);
+  assert_eq!(tsec.to_string(), "100");
+  assert_eq!(TimestampSec::from_str("100").unwrap(), tsec);
+
+  assert!(TimestampMs::ZERO.is_zero());
+  let tms = TimestampMs::from(1_500_i64);
+  assert!(!tms.is_zero());
+  assert_eq!(tms.as_millis(), 1_500);
+  assert_eq!(i64::from(tms), 1_500);
+  assert_eq!(tms.to_string(), "1500");
+  assert_eq!(TimestampMs::from_str("1500").unwrap(), tms);
+
+  // Closed enum parse arms, u8 conversions, and closed_str_enum_impls! trait coverage.
+  assert_eq!(
+    OrderIntentKind::from_str("open").unwrap(),
+    OrderIntentKind::Open
+  );
+  assert_eq!(
+    OrderIntentKind::from_str("close").unwrap(),
+    OrderIntentKind::Close
+  );
+  assert!(OrderIntentKind::from_str("bad").is_err());
+
+  assert_eq!(OpenOrderType::from_u8(0).unwrap(), OpenOrderType::Market);
+  assert_eq!(OpenOrderType::from_u8(1).unwrap(), OpenOrderType::Limit);
+  assert_eq!(
+    OpenOrderType::from_str("MARKET").unwrap(),
+    OpenOrderType::Market
+  );
+  assert_eq!(
+    OpenOrderType::from_str("LIMIT").unwrap(),
+    OpenOrderType::Limit
+  );
+  assert_eq!(
+    OpenOrderType::from_str("STOP").unwrap(),
+    OpenOrderType::Stop
+  );
+  assert!(OpenOrderType::from_str("BAD").is_err());
+  assert_eq!(OpenOrderType::try_from(1_u8).unwrap(), OpenOrderType::Limit);
+  assert_eq!(u8::from(OpenOrderType::Stop), 2);
+
+  assert!(LimitOrderKind::from_str("BAD").is_err());
+  assert_eq!(
+    LimitOrderKind::try_from(4_u8).unwrap(),
+    LimitOrderKind::CloseDayTrade
+  );
+  assert_eq!(u8::from(LimitOrderKind::PendingClose), 6);
+
+  assert_eq!(ContractTradeType::Market.as_u8(), 0);
+  assert_eq!(
+    ContractTradeType::from_u8(0).unwrap(),
+    ContractTradeType::Market
+  );
+  assert!(ContractTradeType::from_u8(2).is_err());
+  assert_eq!(
+    ContractTradeType::from_str("MARKET").unwrap(),
+    ContractTradeType::Market
+  );
+  assert_eq!(
+    ContractTradeType::from_str("LIMIT").unwrap(),
+    ContractTradeType::Limit
+  );
+  assert!(ContractTradeType::from_str("BAD").is_err());
+  assert_eq!(
+    ContractTradeType::try_from(0_u8).unwrap(),
+    ContractTradeType::Market
+  );
+  assert_eq!(u8::from(ContractTradeType::Limit), 1);
+
+  assert_eq!(
+    IntentStatus::from_str("reverted").unwrap(),
+    IntentStatus::Reverted
+  );
+  assert!(IntentStatus::from_str("bad").is_err());
+  assert_eq!(
+    OnboardStatus::from_str("reverted").unwrap(),
+    OnboardStatus::Reverted
+  );
+  assert!(OnboardStatus::from_str("bad").is_err());
+  assert_eq!(
+    OnboardRequirement::from_str("allowance").unwrap(),
+    OnboardRequirement::Allowance
+  );
+  assert!(OnboardRequirement::from_str("bad").is_err());
+
+  assert_eq!(
+    ClientMode::from_str("self-self").unwrap(),
+    ClientMode::SelfSelf
+  );
+  assert_eq!(
+    ClientMode::from_str("self-gasless").unwrap(),
+    ClientMode::SelfGasless
+  );
+  assert_eq!(
+    ClientMode::from_str("delegated-gasless").unwrap(),
+    ClientMode::DelegatedGasless
+  );
+  assert_eq!(
+    ClientMode::from_str("read-only").unwrap(),
+    ClientMode::ReadOnly
+  );
+  assert!(ClientMode::from_str("bad").is_err());
+  assert!(WsAckFor::from_str("bad").is_err());
+
+  assert!(CancelReason::from_str("UNKNOWN").is_err());
+  assert_eq!(CancelReason::from(3_u8), CancelReason::Slippage);
+  assert_eq!(u8::from(CancelReason::Slippage), 3);
+  assert_eq!(
+    CancelReason::try_from("SLIPPAGE").unwrap(),
+    CancelReason::Slippage
+  );
+  assert_eq!(
+    CancelReason::try_from(Utf8Bytes::from_static("PAUSED")).unwrap(),
+    CancelReason::Paused
+  );
+
+  // closed_str_enum_impls! TryFrom / AsRef / PartialEq<str> / PartialEq<&str>
+  let ok_str: &str = "ok";
+  assert_eq!(ServiceHealth::try_from(ok_str).unwrap(), ServiceHealth::Ok);
+  assert_eq!(
+    ServiceHealth::try_from(Utf8Bytes::from_static("degraded")).unwrap(),
+    ServiceHealth::Degraded
+  );
+  assert_eq!(
+    <ServiceHealth as AsRef<str>>::as_ref(&ServiceHealth::Ok),
+    "ok"
+  );
+  assert!(<ServiceHealth as PartialEq<str>>::eq(
+    &ServiceHealth::Ok,
+    ok_str
+  ));
+  assert!(<ServiceHealth as PartialEq<&str>>::eq(
+    &ServiceHealth::Ok,
+    &ok_str
+  ));
+  assert!(<str as PartialEq<ServiceHealth>>::eq(
+    ok_str,
+    &ServiceHealth::Ok
+  ));
+  assert!(<&str as PartialEq<ServiceHealth>>::eq(
+    &ok_str,
+    &ServiceHealth::Ok
+  ));
 }
 
 #[cfg(feature = "serde")]
@@ -566,6 +872,238 @@ mod core_serde_tests {
       assert_eq!(unknown, CancelReason::Other(99));
       assert_eq!(serde_json::to_string(&unknown).unwrap(), "99");
     }
+  }
+
+  #[test]
+  fn core_serde_visitors_errors_and_edge_cases() {
+    use serde::Deserialize;
+    use serde::de::value::{
+      Error as DeValErr, F64Deserializer, I64Deserializer, I128Deserializer, MapDeserializer,
+      U128Deserializer,
+    };
+
+    // Decimal visitor branches: expecting, 0.0, non-finite, StackBuf overflow, i128/u128, map errors.
+    assert!(serde_json::from_str::<Decimal>("true").is_err());
+    assert_eq!(
+      serde_json::from_str::<Decimal>("0.0").unwrap(),
+      Decimal::ZERO
+    );
+    assert!(Decimal::deserialize(F64Deserializer::<DeValErr>::new(f64::NAN)).is_err());
+    assert!(Decimal::deserialize(F64Deserializer::<DeValErr>::new(f64::INFINITY)).is_err());
+    assert!(Decimal::deserialize(F64Deserializer::<DeValErr>::new(1e30_f64)).is_err());
+    assert!(Decimal::deserialize(F64Deserializer::<DeValErr>::new(1e100_f64)).is_err());
+    assert_eq!(
+      Decimal::deserialize(I128Deserializer::<DeValErr>::new(-42)).unwrap(),
+      Decimal::from(-42_i64)
+    );
+    assert!(Decimal::deserialize(I128Deserializer::<DeValErr>::new(i128::MAX)).is_err());
+    assert_eq!(
+      Decimal::deserialize(U128Deserializer::<DeValErr>::new(42)).unwrap(),
+      Decimal::from(42_u64)
+    );
+    assert!(Decimal::deserialize(U128Deserializer::<DeValErr>::new(u128::MAX)).is_err());
+    assert!(serde_json::from_str::<Decimal>("{}").is_err());
+    assert!(serde_json::from_str::<Decimal>(r#"{"wrong":"1.0"}"#).is_err());
+    assert!(serde_json::from_str::<Decimal>(r#"{"$serde_json::private::Number":123}"#).is_err());
+    assert!(serde_json::from_str::<Decimal>(r#"{"$serde_json::private::Number":"bad"}"#).is_err());
+    assert!(
+      serde_json::from_str::<Decimal>(
+        r#"{"$serde_json::private::Number":"1.0","$serde_json::private::Number":"2.0"}"#
+      )
+      .is_err()
+    );
+    let non_str_key_map: MapDeserializer<'_, _, DeValErr> =
+      MapDeserializer::new([(1_u64, "1.0")].into_iter());
+    assert!(Decimal::deserialize(non_str_key_map).is_err());
+
+    // Fixed hex expecting.
+    assert!(serde_json::from_str::<EvmAddress>("123").is_err());
+
+    // Uint256 visitor branches.
+    assert!(serde_json::from_str::<Uint256>("true").is_err());
+    assert_eq!(
+      serde_json::from_str::<Uint256>("42").unwrap(),
+      Uint256::from_u64(42)
+    );
+    assert!(serde_json::from_str::<Uint256>("-1").is_err());
+    assert_eq!(
+      Uint256::deserialize(I64Deserializer::<DeValErr>::new(7)).unwrap(),
+      Uint256::from_u64(7)
+    );
+    assert_eq!(
+      Uint256::deserialize(U128Deserializer::<DeValErr>::new(u128::MAX)).unwrap(),
+      Uint256::from_u128(u128::MAX)
+    );
+
+    // Price18 visitor branches.
+    assert!(serde_json::from_str::<Price18>("true").is_err());
+    assert_eq!(
+      serde_json::from_str::<Price18>("42").unwrap(),
+      Price18::from_u128(42)
+    );
+    assert!(serde_json::from_str::<Price18>("-1").is_err());
+    assert_eq!(
+      Price18::deserialize(I64Deserializer::<DeValErr>::new(7)).unwrap(),
+      Price18::from_u128(7)
+    );
+    assert_eq!(
+      Price18::deserialize(U128Deserializer::<DeValErr>::new(u128::MAX)).unwrap(),
+      Price18::from_u128(u128::MAX)
+    );
+
+    // UsdcAmount6 visitor branches.
+    assert!(serde_json::from_str::<UsdcAmount6>("true").is_err());
+    assert_eq!(
+      serde_json::from_str::<UsdcAmount6>("42").unwrap(),
+      UsdcAmount6::new(42)
+    );
+    assert!(serde_json::from_str::<UsdcAmount6>("-1").is_err());
+    assert_eq!(
+      UsdcAmount6::deserialize(I64Deserializer::<DeValErr>::new(7)).unwrap(),
+      UsdcAmount6::new(7)
+    );
+    assert_eq!(
+      UsdcAmount6::deserialize(U128Deserializer::<DeValErr>::new(u128::MAX)).unwrap(),
+      UsdcAmount6::new(u128::MAX)
+    );
+    assert!(serde_json::from_str::<UsdcAmount6>(r#""bad""#).is_err());
+
+    // Leverage2 visitor branches.
+    assert!(serde_json::from_str::<Leverage2>("true").is_err());
+    assert!(serde_json::from_str::<Leverage2>("5000000000").is_err());
+    assert!(serde_json::from_str::<Leverage2>("-1").is_err());
+    assert_eq!(
+      Leverage2::deserialize(I64Deserializer::<DeValErr>::new(1000)).unwrap(),
+      Leverage2::new(1000)
+    );
+    assert_eq!(
+      serde_json::from_str::<Leverage2>(r#""1000""#).unwrap(),
+      Leverage2::new(1000)
+    );
+    assert!(serde_json::from_str::<Leverage2>(r#""bad""#).is_err());
+
+    // Bps4 serialize & visitor branches.
+    assert_eq!(serde_json::to_string(&Bps4::FULL).unwrap(), "10000");
+    assert!(serde_json::from_str::<Bps4>("true").is_err());
+    assert!(serde_json::from_str::<Bps4>("70000").is_err());
+    assert!(serde_json::from_str::<Bps4>("-1").is_err());
+    assert_eq!(
+      Bps4::deserialize(I64Deserializer::<DeValErr>::new(500)).unwrap(),
+      Bps4::new(500)
+    );
+    assert_eq!(
+      serde_json::from_str::<Bps4>(r#""500""#).unwrap(),
+      Bps4::new(500)
+    );
+    assert!(serde_json::from_str::<Bps4>(r#""bad""#).is_err());
+
+    // SignedStringI64, StringU64, StringI128 visitor branches.
+    assert!(serde_json::from_str::<SignedStringI64>("true").is_err());
+    assert_eq!(
+      serde_json::from_str::<SignedStringI64>("-42")
+        .unwrap()
+        .get(),
+      -42
+    );
+    assert_eq!(
+      serde_json::from_str::<SignedStringI64>("42").unwrap().get(),
+      42
+    );
+    assert!(serde_json::from_str::<SignedStringI64>("18446744073709551615").is_err());
+    assert!(serde_json::from_str::<SignedStringI64>(r#""bad""#).is_err());
+
+    assert!(serde_json::from_str::<StringU64>("true").is_err());
+    assert_eq!(serde_json::from_str::<StringU64>("42").unwrap().get(), 42);
+    assert!(serde_json::from_str::<StringU64>("-1").is_err());
+    assert_eq!(
+      StringU64::deserialize(I64Deserializer::<DeValErr>::new(42))
+        .unwrap()
+        .get(),
+      42
+    );
+    assert!(serde_json::from_str::<StringU64>(r#""bad""#).is_err());
+
+    assert!(serde_json::from_str::<StringI128>("true").is_err());
+    assert_eq!(
+      serde_json::from_str::<StringI128>("-42").unwrap().get(),
+      -42
+    );
+    assert_eq!(serde_json::from_str::<StringI128>("42").unwrap().get(), 42);
+    assert_eq!(
+      StringI128::deserialize(I128Deserializer::<DeValErr>::new(i128::MIN))
+        .unwrap()
+        .get(),
+      i128::MIN
+    );
+    assert_eq!(
+      StringI128::deserialize(U128Deserializer::<DeValErr>::new(123))
+        .unwrap()
+        .get(),
+      123
+    );
+    assert!(StringI128::deserialize(U128Deserializer::<DeValErr>::new(u128::MAX)).is_err());
+    assert!(serde_json::from_str::<StringI128>(r#""bad""#).is_err());
+
+    // ChainId, PairId, ScheduleId, TradeSlotIndex serde visitors & serialize.
+    assert!(serde_json::from_str::<ChainId>("true").is_err());
+    assert!(serde_json::from_str::<ChainId>("-1").is_err());
+    assert_eq!(
+      ChainId::deserialize(I64Deserializer::<DeValErr>::new(42_161)).unwrap(),
+      ChainId::ArbitrumOne
+    );
+
+    assert!(serde_json::from_str::<PairId>("true").is_err());
+    assert!(serde_json::from_str::<PairId>("70000").is_err());
+    assert!(serde_json::from_str::<PairId>("-1").is_err());
+    assert_eq!(
+      PairId::deserialize(I64Deserializer::<DeValErr>::new(5)).unwrap(),
+      PairId::new(5)
+    );
+    assert!(serde_json::from_str::<PairId>(r#""bad""#).is_err());
+
+    assert!(serde_json::from_str::<ScheduleId>("true").is_err());
+    assert!(serde_json::from_str::<ScheduleId>("5000000000").is_err());
+    assert!(serde_json::from_str::<ScheduleId>("-1").is_err());
+    assert_eq!(
+      ScheduleId::deserialize(I64Deserializer::<DeValErr>::new(15)).unwrap(),
+      ScheduleId::new(15)
+    );
+    assert_eq!(
+      serde_json::from_str::<ScheduleId>(r#""15""#).unwrap(),
+      ScheduleId::new(15)
+    );
+    assert!(serde_json::from_str::<ScheduleId>(r#""bad""#).is_err());
+
+    assert_eq!(serde_json::to_string(&TradeSlotIndex::new(3)).unwrap(), "3");
+    assert!(serde_json::from_str::<TradeSlotIndex>("true").is_err());
+    assert!(serde_json::from_str::<TradeSlotIndex>("300").is_err());
+    assert!(serde_json::from_str::<TradeSlotIndex>("-1").is_err());
+    assert_eq!(
+      TradeSlotIndex::deserialize(I64Deserializer::<DeValErr>::new(3)).unwrap(),
+      TradeSlotIndex::new(3)
+    );
+    assert!(serde_json::from_str::<TradeSlotIndex>(r#""bad""#).is_err());
+
+    // CancelReason serde serialize Other, expecting, visit_str error, visit_u64 overflow, visit_i64.
+    assert_eq!(
+      serde_json::to_string(&CancelReason::from_u8(99)).unwrap(),
+      "99"
+    );
+    assert!(serde_json::from_str::<CancelReason>("true").is_err());
+    assert!(serde_json::from_str::<CancelReason>(r#""NO_SUCH_REASON""#).is_err());
+    assert!(serde_json::from_str::<CancelReason>("300").is_err());
+    assert!(serde_json::from_str::<CancelReason>("-1").is_err());
+    assert_eq!(
+      CancelReason::deserialize(I64Deserializer::<DeValErr>::new(2)).unwrap(),
+      CancelReason::MarketClosed
+    );
+    #[cfg(feature = "strict-serde")]
+    assert!(CancelReason::deserialize(I64Deserializer::<DeValErr>::new(99)).is_err());
+    #[cfg(not(feature = "strict-serde"))]
+    assert_eq!(
+      CancelReason::deserialize(I64Deserializer::<DeValErr>::new(99)).unwrap(),
+      CancelReason::Other(99)
+    );
   }
 }
 
@@ -754,6 +1292,251 @@ mod alloc_tests {
       bad_rm.validate_api_bounds().unwrap_err(),
       InvalidIntentBoundsError::ZeroAmount
     );
+
+    // Zero collateral, zero leverage, CloseIntent slippage bounds, and valid Close/RemoveCollateral.
+    let zero_collat_open = OpenIntent::new(
+      UsdcAmount6::ZERO,
+      Price18::from_str("79680280000000000000000").unwrap(),
+      Price18::ZERO,
+      Price18::ZERO,
+      trader,
+      Leverage2::new(1000),
+      PairId::new(0),
+      true,
+      false,
+      EvmAddress::ZERO,
+      0,
+      Uint256::from_u64(50),
+      Uint256::from_u64(42),
+      TimestampSec::new(1_800_000_030),
+    );
+    assert_eq!(
+      zero_collat_open.validate_api_bounds().unwrap_err(),
+      InvalidIntentBoundsError::ZeroAmount
+    );
+
+    let zero_lev_open = OpenIntent::new(
+      UsdcAmount6::new(50_000_000),
+      Price18::from_str("79680280000000000000000").unwrap(),
+      Price18::ZERO,
+      Price18::ZERO,
+      trader,
+      Leverage2::new(0),
+      PairId::new(0),
+      true,
+      false,
+      EvmAddress::ZERO,
+      0,
+      Uint256::from_u64(50),
+      Uint256::from_u64(42),
+      TimestampSec::new(1_800_000_030),
+    );
+    assert_eq!(
+      zero_lev_open.validate_api_bounds().unwrap_err(),
+      InvalidIntentBoundsError::ZeroLeverage
+    );
+
+    let bad_close_slip = CloseIntent::new(
+      trader,
+      PairId::new(0),
+      TradeSlotIndex::new(1),
+      TradeId::from_static("151066"),
+      Bps4::FULL,
+      Price18::from_str("79547890000000000000000").unwrap(),
+      101,
+      Uint256::from_u64(42),
+      TimestampSec::new(1_800_000_030),
+    );
+    assert_eq!(
+      bad_close_slip.validate_api_bounds().unwrap_err(),
+      InvalidIntentBoundsError::SlippageOutOfRange
+    );
+
+    let valid_close = CloseIntent::new(
+      trader,
+      PairId::new(0),
+      TradeSlotIndex::new(1),
+      TradeId::from_static("151066"),
+      Bps4::FULL,
+      Price18::from_str("79547890000000000000000").unwrap(),
+      100,
+      Uint256::from_u64(42),
+      TimestampSec::new(1_800_000_030),
+    );
+    assert!(valid_close.validate_api_bounds().is_ok());
+
+    let valid_rm = RemoveCollateralIntent::new(
+      trader,
+      PairId::new(0),
+      TradeSlotIndex::new(1),
+      TradeId::from_static("151066"),
+      UsdcAmount6::new(2_000_000),
+      Uint256::from_u64(42),
+      TimestampSec::new(1_800_000_030),
+    );
+    assert!(valid_rm.validate_api_bounds().is_ok());
+  }
+
+  #[test]
+  fn alloc_string_newtypes_open_enums_and_try_from_string() {
+    use core::borrow::Borrow;
+
+    // TryFrom<String> on core types gated on alloc/std.
+    assert_eq!(
+      Decimal::try_from(String::from("99.5")).unwrap(),
+      Decimal::from_str_exact("99.5").unwrap()
+    );
+    assert_eq!(
+      ServiceHealth::try_from(String::from("ok")).unwrap(),
+      ServiceHealth::Ok
+    );
+    assert_eq!(
+      EvmAddress::try_from(String::from("0x0000000000000000000000000000000000000000")).unwrap(),
+      EvmAddress::ZERO
+    );
+    assert_eq!(
+      CancelReason::try_from(String::from("NONE")).unwrap(),
+      CancelReason::None
+    );
+
+    // TradeId::from(u128) & invalid HexBytes::byte_len().
+    assert_eq!(TradeId::from(123_456_u128), "123456");
+    assert_eq!(HexBytes::from_static("not-hex").byte_len(), None);
+
+    // string_id_newtype! generated impls on PairSymbol.
+    let pair = PairSymbol::new(Utf8Bytes::from_static("BTC-USD"));
+    let deref_str: &str = &pair;
+    assert_eq!(deref_str, "BTC-USD");
+    assert_eq!(<PairSymbol as AsRef<str>>::as_ref(&pair), "BTC-USD");
+    assert_eq!(<PairSymbol as Borrow<str>>::borrow(&pair), "BTC-USD");
+    assert_eq!(pair.to_string(), "BTC-USD");
+    assert_eq!(PairSymbol::from(Utf8Bytes::from_static("BTC-USD")), pair);
+    assert_eq!(PairSymbol::from_str("BTC-USD").unwrap(), pair);
+    let btc_str: &str = "BTC-USD";
+    assert!(<PairSymbol as PartialEq<str>>::eq(&pair, btc_str));
+    assert!(<PairSymbol as PartialEq<&str>>::eq(&pair, &btc_str));
+    assert!(<str as PartialEq<PairSymbol>>::eq(btc_str, &pair));
+    assert!(<&str as PartialEq<PairSymbol>>::eq(&btc_str, &pair));
+    assert_eq!(Utf8Bytes::from(pair.clone()), "BTC-USD");
+    assert_eq!(pair.into_inner(), "BTC-USD");
+
+    // open_str_enum_impls! generated impls on AssetGroup.
+    assert_eq!(AssetGroup::Crypto.to_string(), "crypto");
+    assert_eq!(
+      <AssetGroup as AsRef<str>>::as_ref(&AssetGroup::Crypto),
+      "crypto"
+    );
+    assert_eq!(
+      AssetGroup::from(Utf8Bytes::from_static("crypto")),
+      AssetGroup::Crypto
+    );
+    assert!(AssetGroup::from(Utf8Bytes::from_static("bonds")).is_other());
+    assert_eq!(AssetGroup::from(String::from("stocks")), AssetGroup::Stocks);
+    assert!(AssetGroup::from(String::from("bonds")).is_other());
+    assert_eq!(AssetGroup::from_str("forex").unwrap(), AssetGroup::Forex);
+    let crypto_str: &str = "crypto";
+    assert!(<AssetGroup as PartialEq<str>>::eq(
+      &AssetGroup::Crypto,
+      crypto_str
+    ));
+    assert!(<AssetGroup as PartialEq<&str>>::eq(
+      &AssetGroup::Crypto,
+      &crypto_str
+    ));
+    assert!(<str as PartialEq<AssetGroup>>::eq(
+      crypto_str,
+      &AssetGroup::Crypto
+    ));
+    assert!(<&str as PartialEq<AssetGroup>>::eq(
+      &crypto_str,
+      &AssetGroup::Crypto
+    ));
+
+    // Exhaustive variant coverage for all 8 open string enums.
+    for s in ["stocks", "crypto", "forex", "etf", "indices", "commodities"] {
+      let v = AssetGroup::from(s);
+      assert!(!v.is_other());
+      assert_eq!(v.as_str(), s);
+    }
+    assert_eq!(AssetGroup::from("custom").as_str(), "custom");
+
+    for s in ["LIMIT", "STOP"] {
+      let v = RestingLimitType::from(s);
+      assert!(!v.is_other());
+      assert_eq!(v.as_str(), s);
+    }
+    assert_eq!(RestingLimitType::from("CUSTOM").as_str(), "CUSTOM");
+
+    for s in ["Market", "Limit", "Stop", "REMOVE_COLLATERAL"] {
+      let v = SubgraphOrderType::from(s);
+      assert!(!v.is_other());
+      assert_eq!(v.as_str(), s);
+    }
+    assert_eq!(SubgraphOrderType::from("Custom").as_str(), "Custom");
+
+    for s in [
+      "Open",
+      "Close",
+      "TakeProfit",
+      "StopLoss",
+      "Liquidation",
+      "RemoveCollateral",
+      "CloseDayTrade",
+    ] {
+      let v = OrderAction::from(s);
+      assert!(!v.is_other());
+      assert_eq!(v.as_str(), s);
+    }
+    assert_eq!(OrderAction::from("Custom").as_str(), "Custom");
+
+    for s in ["1", "5", "15", "30", "60", "240", "1D", "1W"] {
+      let v = OhlcResolution::from(s);
+      assert!(!v.is_other());
+      assert_eq!(v.as_str(), s);
+    }
+    assert_eq!(OhlcResolution::from("3").as_str(), "3");
+
+    for s in [
+      "malformed",
+      "unknown_type",
+      "invalid_pairs",
+      "no_filter",
+      "rate_limited",
+    ] {
+      let v = WsErrorCode::from(s);
+      assert!(!v.is_other());
+      assert_eq!(v.as_str(), s);
+    }
+    assert_eq!(WsErrorCode::from("custom").as_str(), "custom");
+
+    for s in [
+      "INVALID_CONFIG",
+      "VALIDATION_FAILED",
+      "ALLOWANCE_INSUFFICIENT",
+      "SUBMISSION_FAILED",
+      "DELEGATION_FAILED",
+      "CONTRACT_ERROR",
+      "NETWORK_ERROR",
+      "SUBMISSION_PENDING",
+    ] {
+      let v = OstiumErrorCode::from(s);
+      assert!(!v.is_other());
+      assert_eq!(v.as_str(), s);
+    }
+    assert_eq!(OstiumErrorCode::from("CUSTOM").as_str(), "CUSTOM");
+
+    for s in [
+      "INVALID_CONFIG",
+      "INVALID_PARAMS",
+      "FETCH_FAILED",
+      "NOT_FOUND",
+      "PARSE_ERROR",
+    ] {
+      let v = SubgraphErrorCode::from(s);
+      assert!(!v.is_other());
+      assert_eq!(v.as_str(), s);
+    }
+    assert_eq!(SubgraphErrorCode::from("CUSTOM").as_str(), "CUSTOM");
   }
 }
 
@@ -1577,5 +2360,661 @@ mod serde_fixture_tests {
 
     let ws_err: WsErrorCode = serde_json::from_str(r#""future_error""#).unwrap();
     assert!(ws_err.is_other());
+  }
+
+  #[test]
+  fn serde_comprehensive_roundtrips_error_paths_and_buffers() {
+    use core::fmt;
+    use std::{collections::BTreeMap, string::String, vec::Vec};
+
+    use serde::{
+      Deserializer, Serialize,
+      de::{
+        Error as DeError, IgnoredAny, IntoDeserializer, Unexpected, Visitor,
+        value::{
+          BoolDeserializer, BytesDeserializer, CharDeserializer, Error as DeValErr,
+          F64Deserializer, I64Deserializer, I128Deserializer, StrDeserializer, U64Deserializer,
+          U128Deserializer,
+        },
+      },
+    };
+
+    use crate::utils::serde::{
+      BufferedValue, opt_cancel_reason_or_empty, opt_timestamp_sec_as_str, timestamp_sec_as_str,
+    };
+
+    enum SpecialDe {
+      None,
+      SomeU64(u64),
+      SomeI64(i64),
+      ByteBuf(Vec<u8>),
+      NewtypeU64(u64),
+      Unit,
+      Reject,
+    }
+
+    impl<'de> Deserializer<'de> for SpecialDe {
+      type Error = DeValErr;
+
+      fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        match self {
+          Self::None => visitor.visit_none(),
+          Self::SomeU64(v) => visitor.visit_some(U64Deserializer::new(v)),
+          Self::SomeI64(v) => visitor.visit_some(I64Deserializer::new(v)),
+          Self::ByteBuf(v) => visitor.visit_byte_buf(v),
+          Self::NewtypeU64(v) => visitor.visit_newtype_struct(U64Deserializer::new(v)),
+          Self::Unit => visitor.visit_unit(),
+          Self::Reject => Err(DeValErr::invalid_type(Unexpected::Other("test"), &visitor)),
+        }
+      }
+
+      serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf option unit unit_struct newtype_struct seq tuple
+        tuple_struct map struct enum identifier ignored_any
+      }
+    }
+
+    // open_str_enum_impls! expecting & visit_string (via JSON Unicode escape).
+    assert!(serde_json::from_str::<AssetGroup>("123").is_err());
+    assert_eq!(
+      serde_json::from_str::<AssetGroup>(r#""\u0063rypto""#).unwrap(),
+      AssetGroup::Crypto
+    );
+    #[cfg(feature = "strict-serde")]
+    assert!(serde_json::from_str::<AssetGroup>(r#""\u0062onds""#).is_err());
+    #[cfg(not(feature = "strict-serde"))]
+    assert!(
+      serde_json::from_str::<AssetGroup>(r#""\u0062onds""#)
+        .unwrap()
+        .is_other()
+    );
+
+    // JsonValue serialize & deserialize every variant + error paths.
+    let mut obj = BTreeMap::new();
+    obj.insert(Utf8Bytes::from_static("n"), JsonValue::Null);
+    obj.insert(Utf8Bytes::from_static("b"), JsonValue::Bool(true));
+    obj.insert(Utf8Bytes::from_static("i"), JsonValue::I64(-5));
+    obj.insert(Utf8Bytes::from_static("u"), JsonValue::U64(7));
+    obj.insert(
+      Utf8Bytes::from_static("d"),
+      JsonValue::Decimal(Decimal::from_str_exact("1.25").unwrap()),
+    );
+    obj.insert(
+      Utf8Bytes::from_static("s"),
+      JsonValue::Str(Utf8Bytes::from_static("hi")),
+    );
+    obj.insert(
+      Utf8Bytes::from_static("a"),
+      JsonValue::Array(ThinVec::from_slice(&[JsonValue::Bool(false)])),
+    );
+    let root = JsonValue::Object(obj);
+    let encoded_json = serde_json::to_string(&root).unwrap();
+    assert!(encoded_json.contains("\"n\":null"));
+    assert!(encoded_json.contains("\"b\":true"));
+    assert!(encoded_json.contains("\"i\":-5"));
+    assert!(encoded_json.contains("\"u\":7"));
+
+    let decoded_json: JsonValue =
+      serde_json::from_str(r#"{"a":true,"b":-5,"c":7,"d":1.25,"e":null,"f":"s"}"#).unwrap();
+    assert!(decoded_json.is_object());
+    assert_eq!(
+      JsonValue::deserialize(SpecialDe::None).unwrap(),
+      JsonValue::Null
+    );
+    assert_eq!(
+      JsonValue::deserialize(SpecialDe::SomeU64(9)).unwrap(),
+      JsonValue::U64(9)
+    );
+    assert!(JsonValue::deserialize(SpecialDe::Reject).is_err());
+    assert!(JsonValue::deserialize(F64Deserializer::<DeValErr>::new(f64::NAN)).is_err());
+    assert!(JsonValue::deserialize(F64Deserializer::<DeValErr>::new(1e30_f64)).is_err());
+    assert_eq!(
+      JsonValue::deserialize(F64Deserializer::<DeValErr>::new(1.25)).unwrap(),
+      JsonValue::Decimal(Decimal::from_str_exact("1.25").unwrap())
+    );
+
+    // BuilderApiErrorBody UpstreamProxy accessors, serialize, expecting, duplicates, missing message.
+    let upstream = BuilderApiErrorBody::UpstreamProxy(BuilderUpstreamError::new("proxy down"));
+    assert_eq!(upstream.error(), "proxy down");
+    assert_eq!(
+      serde_json::to_string(&upstream).unwrap(),
+      r#"{"error":"proxy down"}"#
+    );
+    assert!(serde_json::from_str::<BuilderApiErrorBody>("123").is_err());
+    assert!(serde_json::from_str::<BuilderApiErrorBody>(r#"{"error":"a","error":"b"}"#).is_err());
+    assert!(
+      serde_json::from_str::<BuilderApiErrorBody>(r#"{"error":"a","message":"m1","message":"m2"}"#)
+        .is_err()
+    );
+    assert!(
+      serde_json::from_str::<BuilderApiErrorBody>(
+        r#"{"error":"a","message":"m","issues":[],"issues":[]}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<BuilderApiErrorBody>(
+        r#"{"error":"a","message":"m","details":null,"details":null}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<BuilderApiErrorBody>(
+        r#"{"error":"a","message":"m","stale":true,"stale":false}"#
+      )
+      .is_err()
+    );
+    assert!(serde_json::from_str::<BuilderApiErrorBody>(r#"{"error":"a","stale":true}"#).is_err());
+
+    // PriceTick negative toggle & LegacyPriceTick positive toggle.
+    let neg_tick: PriceTick = serde_json::from_str(
+      r#"{"feed_id":"0x7404e3d104ea7841c3d9e6fd20adfe99b4ad586bc08d8f3bd3afef894cf184de","pair":"BTC-USD","from":"BTC","to":"USD","bid":1,"mid":1,"ask":1,"isMarketOpen":true,"isDayTradingClosed":false,"secondsToToggleIsDayTradingClosed":-1,"timestampSeconds":1}"#,
+    )
+    .unwrap();
+    assert_eq!(neg_tick.seconds_until_day_trading_toggle(), None);
+
+    let pos_legacy: LegacyPriceTick = serde_json::from_str(
+      r#"{"feed_id":"0x7404e3d104ea7841c3d9e6fd20adfe99b4ad586bc08d8f3bd3afef894cf184de","bid":1,"mid":1,"ask":1,"isMarketOpen":true,"isDayTradingClosed":false,"secondsToToggleIsDayTradingClosed":120,"from":"BTC","to":"USD","timestampSeconds":1}"#,
+    )
+    .unwrap();
+    assert_eq!(pos_legacy.seconds_until_day_trading_toggle(), Some(120));
+
+    // SubgraphResponse::into_parts.
+    let sg: SubgraphResponse<u32> = serde_json::from_str(r#"{"data":7}"#).unwrap();
+    assert_eq!(sg.into_parts(), (Some(7), None));
+
+    // OrderIntentRequest: in-order open/removeCollateral, out-of-order close, serialize close &
+    // removeCollateral, expecting, duplicate fields, missing intent.
+    let open_in_order = r#"{
+      "type": "open",
+      "chainId": 42161,
+      "intent": {
+        "collateral": "50000000",
+        "openPrice": "79680280000000000000000",
+        "tp": "0",
+        "sl": "0",
+        "trader": "0x98279066957A9eAF627D33983409A548CF3e2207",
+        "leverage": 1000,
+        "pairIndex": 0,
+        "buy": true,
+        "isDayTrade": false,
+        "builder": "0x0000000000000000000000000000000000000000",
+        "builderFee": 0,
+        "slippageP": "100",
+        "nonce": "42",
+        "deadline": "1787916350"
+      },
+      "signature": "0xabcd"
+    }"#;
+    assert_eq!(
+      serde_json::from_str::<OrderIntentRequest>(open_in_order)
+        .unwrap()
+        .kind(),
+      OrderIntentKind::Open
+    );
+
+    let close_ooo = r#"{
+      "intent": {
+        "trader": "0x98279066957A9eAF627D33983409A548CF3e2207",
+        "pairIndex": 0,
+        "index": 1,
+        "tradeId": "151066",
+        "closePercentage": 10000,
+        "marketPrice": "79547890000000000000000",
+        "slippageP": 100,
+        "nonce": "42",
+        "deadline": "1787916350"
+      },
+      "chainId": 42161,
+      "signature": "0xabcd",
+      "type": "close"
+    }"#;
+    let close_req: OrderIntentRequest = serde_json::from_str(close_ooo).unwrap();
+    assert_eq!(
+      serde_json::from_str::<OrderIntentRequest>(&serde_json::to_string(&close_req).unwrap())
+        .unwrap(),
+      close_req
+    );
+
+    let rm_in_order = r#"{
+      "type": "removeCollateral",
+      "chainId": 421614,
+      "intent": {
+        "trader": "0x98279066957A9eAF627D33983409A548CF3e2207",
+        "pairIndex": 0,
+        "index": 1,
+        "tradeId": "151066",
+        "removeAmount": "2000000",
+        "nonce": "99",
+        "deadline": "1787916350"
+      },
+      "signature": "0xdeadbeef"
+    }"#;
+    let rm_req: OrderIntentRequest = serde_json::from_str(rm_in_order).unwrap();
+    assert_eq!(
+      serde_json::from_str::<OrderIntentRequest>(&serde_json::to_string(&rm_req).unwrap()).unwrap(),
+      rm_req
+    );
+
+    assert!(serde_json::from_str::<OrderIntentRequest>("123").is_err());
+    assert!(
+      serde_json::from_str::<OrderIntentRequest>(r#"{"type":"open","type":"close"}"#).is_err()
+    );
+    assert!(
+      serde_json::from_str::<OrderIntentRequest>(r#"{"chainId":42161,"chainId":42161}"#).is_err()
+    );
+    assert!(serde_json::from_str::<OrderIntentRequest>(r#"{"intent":{},"intent":{}}"#).is_err());
+    assert!(
+      serde_json::from_str::<OrderIntentRequest>(r#"{"signature":"0xab","signature":"0xcd"}"#)
+        .is_err()
+    );
+    assert!(
+      serde_json::from_str::<OrderIntentRequest>(
+        r#"{"type":"open","chainId":42161,"signature":"0xab"}"#
+      )
+      .is_err()
+    );
+
+    // WS wire_type, serialize Gap/Ack/Error, expecting, duplicates, missing fields, unknown variants.
+    let gap_msg: WsServerMessage = serde_json::from_str(r#"{"type":"gap","dropped":3}"#).unwrap();
+    let ack_msg: WsServerMessage =
+      serde_json::from_str(r#"{"type":"ack","for":"subscribe","pairCount":1}"#).unwrap();
+    let err_msg: WsServerMessage =
+      serde_json::from_str(r#"{"type":"error","code":"malformed","message":"bad"}"#).unwrap();
+    let snap_msg: WsServerMessage =
+      serde_json::from_str(r#"{"type":"snapshot","seq":{},"data":[]}"#).unwrap();
+    let tick_msg: WsServerMessage = serde_json::from_str(
+      r#"{"type":"tick","seq":1,"data":{"feed_id":"0x7404e3d104ea7841c3d9e6fd20adfe99b4ad586bc08d8f3bd3afef894cf184de","pair":"BTC-USD","from":"BTC","to":"USD","bid":1,"mid":1,"ask":1,"isMarketOpen":true,"isDayTradingClosed":false,"secondsToToggleIsDayTradingClosed":-1,"timestampSeconds":1}}"#,
+    )
+    .unwrap();
+    assert_eq!(snap_msg.wire_type(), "snapshot");
+    assert_eq!(tick_msg.wire_type(), "tick");
+    assert_eq!(gap_msg.wire_type(), "gap");
+    assert_eq!(ack_msg.wire_type(), "ack");
+    assert_eq!(err_msg.wire_type(), "error");
+    assert_eq!(
+      serde_json::from_str::<WsServerMessage>(&serde_json::to_string(&gap_msg).unwrap()).unwrap(),
+      gap_msg
+    );
+    assert_eq!(
+      serde_json::from_str::<WsServerMessage>(&serde_json::to_string(&ack_msg).unwrap()).unwrap(),
+      ack_msg
+    );
+    assert_eq!(
+      serde_json::from_str::<WsServerMessage>(&serde_json::to_string(&err_msg).unwrap()).unwrap(),
+      err_msg
+    );
+
+    assert!(serde_json::from_str::<WsClientMessage>("123").is_err());
+    assert!(
+      serde_json::from_str::<WsClientMessage>(r#"{"type":"subscribe","type":"unsubscribe"}"#)
+        .is_err()
+    );
+    assert!(
+      serde_json::from_str::<WsClientMessage>(r#"{"type":"subscribe","pairs":[],"pairs":[]}"#)
+        .is_err()
+    );
+    assert!(serde_json::from_str::<WsClientMessage>(r#"{"type":"ping","pairs":[]}"#).is_err());
+
+    assert!(serde_json::from_str::<WsServerMessage>("123").is_err());
+    assert!(serde_json::from_str::<WsServerMessage>(r#"{"type":"gap","type":"ack"}"#).is_err());
+    assert!(serde_json::from_str::<WsServerMessage>(r#"{"seq":1,"seq":2,"type":"tick"}"#).is_err());
+    assert!(
+      serde_json::from_str::<WsServerMessage>(r#"{"data":[],"data":[],"type":"snapshot"}"#)
+        .is_err()
+    );
+    assert!(
+      serde_json::from_str::<WsServerMessage>(r#"{"dropped":1,"dropped":2,"type":"gap"}"#).is_err()
+    );
+    assert!(
+      serde_json::from_str::<WsServerMessage>(
+        r#"{"for":"subscribe","for":"unsubscribe","type":"ack"}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<WsServerMessage>(r#"{"pairCount":1,"pairCount":2,"type":"ack"}"#)
+        .is_err()
+    );
+    assert!(
+      serde_json::from_str::<WsServerMessage>(
+        r#"{"code":"malformed","code":"no_filter","type":"error"}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<WsServerMessage>(r#"{"message":"a","message":"b","type":"error"}"#)
+        .is_err()
+    );
+    assert!(serde_json::from_str::<WsServerMessage>(r#"{"type":"snapshot","data":[]}"#).is_err());
+    assert!(serde_json::from_str::<WsServerMessage>(r#"{"type":"snapshot","seq":{}}"#).is_err());
+    assert!(
+      serde_json::from_str::<WsServerMessage>(
+        r#"{"type":"tick","data":{"feed_id":"0x7404e3d104ea7841c3d9e6fd20adfe99b4ad586bc08d8f3bd3afef894cf184de","pair":"BTC-USD","from":"BTC","to":"USD","bid":1,"mid":1,"ask":1,"isMarketOpen":true,"isDayTradingClosed":false,"secondsToToggleIsDayTradingClosed":-1,"timestampSeconds":1}}"#
+      )
+      .is_err()
+    );
+    assert!(serde_json::from_str::<WsServerMessage>(r#"{"type":"tick","seq":1}"#).is_err());
+    assert!(serde_json::from_str::<WsServerMessage>(r#"{"type":"unknown_frame"}"#).is_err());
+
+    #[cfg(feature = "strict-serde")]
+    {
+      for bad in [
+        r#"{"type":"gap","data":[]}"#,
+        r#"{"type":"ack","dropped":1}"#,
+        r#"{"type":"gap","for":"subscribe"}"#,
+        r#"{"type":"gap","pairCount":1}"#,
+        r#"{"type":"gap","code":"malformed"}"#,
+        r#"{"type":"gap","message":"hi"}"#,
+        r#"{"type":"snapshot","extra":1}"#,
+        r#"{"type":"tick","extra":1}"#,
+        r#"{"type":"ack","extra":1}"#,
+        r#"{"type":"error","extra":1}"#,
+        r#"{"type":"bogus","extra":1}"#,
+        r#"{"extra":1,"type":"gap","dropped":1}"#,
+        r#"{"data":[],"dropped":1,"type":"gap"}"#,
+        r#"{"seq":1,"for":"subscribe","type":"ack"}"#,
+        r#"{"data":[],"for":"subscribe","type":"ack"}"#,
+        r#"{"seq":1,"code":"malformed","message":"x","type":"error"}"#,
+        r#"{"data":[],"code":"malformed","message":"x","type":"error"}"#,
+      ] {
+        assert!(
+          serde_json::from_str::<WsServerMessage>(bad).is_err(),
+          "expected err for {bad}"
+        );
+      }
+    }
+
+    // utils/serde.rs: TradesResponse & OrdersResponse round-trips + direct helper unit tests.
+    let trades_json = r#"{
+      "trader": "0x98279066957a9eaf627d33983409a548cf3e2207",
+      "chainId": 421614,
+      "first": 10,
+      "skip": 0,
+      "count": 1,
+      "trades": [{
+        "id": "1",
+        "tradeID": "1",
+        "tradeType": "Market",
+        "index": "3",
+        "trader": "0x98279066957a9eaf627d33983409a548cf3e2207",
+        "isBuy": true,
+        "isOpen": true,
+        "isDayTrade": false,
+        "closeInitiated": "0",
+        "timestamp": "1787942238",
+        "pair": {"id": "0", "from": "BTC", "to": "USD"}
+      }]
+    }"#;
+    let trades_val: TradesResponse = serde_json::from_str(trades_json).unwrap();
+    let trades_rt: TradesResponse =
+      serde_json::from_str(&serde_json::to_string(&trades_val).unwrap()).unwrap();
+    assert_eq!(trades_rt, trades_val);
+
+    // schedules_map errors: expecting, invalid key, duplicate key.
+    assert!(
+      serde_json::from_str::<MarketHoursResponse>(
+        r#"{"schedules":123,"markets":{},"lastUpdated":"2026-01-01T00:00:00Z"}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<MarketHoursResponse>(
+        r#"{"schedules":{"abc":{"id":1}},"markets":{},"lastUpdated":"2026-01-01T00:00:00Z"}"#
+      )
+      .is_err()
+    );
+    assert!(
+      serde_json::from_str::<MarketHoursResponse>(
+        r#"{"schedules":{"1":{"id":1},"1":{"id":1}},"markets":{},"lastUpdated":"2026-01-01T00:00:00Z"}"#
+      )
+      .is_err()
+    );
+
+    // Direct tests for utils::serde helper modules.
+    assert!(timestamp_sec_as_str::deserialize(BoolDeserializer::<DeValErr>::new(true)).is_err());
+    assert_eq!(
+      timestamp_sec_as_str::deserialize(I64Deserializer::<DeValErr>::new(-5)).unwrap(),
+      TimestampSec::new(-5)
+    );
+    assert_eq!(
+      timestamp_sec_as_str::deserialize(U64Deserializer::<DeValErr>::new(100)).unwrap(),
+      TimestampSec::new(100)
+    );
+    assert!(timestamp_sec_as_str::deserialize(U64Deserializer::<DeValErr>::new(u64::MAX)).is_err());
+    assert!(
+      timestamp_sec_as_str::deserialize(StrDeserializer::<DeValErr>::new("not-a-ts")).is_err()
+    );
+
+    #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+    struct OptHelpers {
+      #[serde(with = "crate::utils::serde::opt_timestamp_sec_as_str")]
+      ts: Option<TimestampSec>,
+      #[serde(with = "crate::utils::serde::opt_evm_address_or_empty")]
+      addr: Option<EvmAddress>,
+      #[serde(with = "crate::utils::serde::opt_tx_hash_or_empty")]
+      tx: Option<TxHash>,
+      #[serde(with = "crate::utils::serde::opt_cancel_reason_or_empty")]
+      reason: Option<CancelReason>,
+    }
+
+    let filled_helpers = OptHelpers {
+      ts: Some(TimestampSec::new(1_800_000_000)),
+      addr: Some(EvmAddress::ZERO),
+      tx: Some(TxHash::ZERO),
+      reason: Some(CancelReason::Slippage),
+    };
+    let filled_s = serde_json::to_string(&filled_helpers).unwrap();
+    assert_eq!(
+      serde_json::from_str::<OptHelpers>(&filled_s).unwrap(),
+      filled_helpers
+    );
+
+    let empty_helpers = OptHelpers {
+      ts: None,
+      addr: None,
+      tx: None,
+      reason: None,
+    };
+    let empty_s = serde_json::to_string(&empty_helpers).unwrap();
+    assert_eq!(
+      serde_json::from_str::<OptHelpers>(&empty_s).unwrap(),
+      empty_helpers
+    );
+    assert_eq!(
+      serde_json::from_str::<OptHelpers>(r#"{"ts":"","addr":"","tx":"","reason":""}"#).unwrap(),
+      empty_helpers
+    );
+
+    assert!(
+      opt_timestamp_sec_as_str::deserialize(BoolDeserializer::<DeValErr>::new(true)).is_err()
+    );
+    assert_eq!(
+      opt_timestamp_sec_as_str::deserialize(SpecialDe::None).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_timestamp_sec_as_str::deserialize(SpecialDe::Unit).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_timestamp_sec_as_str::deserialize(SpecialDe::SomeI64(-10)).unwrap(),
+      Some(TimestampSec::new(-10))
+    );
+    assert_eq!(
+      opt_timestamp_sec_as_str::deserialize(SpecialDe::SomeU64(200)).unwrap(),
+      Some(TimestampSec::new(200))
+    );
+
+    assert!(
+      opt_cancel_reason_or_empty::deserialize(BoolDeserializer::<DeValErr>::new(true)).is_err()
+    );
+    assert_eq!(
+      opt_cancel_reason_or_empty::deserialize(SpecialDe::None).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_cancel_reason_or_empty::deserialize(SpecialDe::Unit).unwrap(),
+      None
+    );
+    assert!(
+      opt_cancel_reason_or_empty::deserialize(StrDeserializer::<DeValErr>::new("BAD")).is_err()
+    );
+    assert_eq!(
+      opt_cancel_reason_or_empty::deserialize(SpecialDe::SomeI64(2)).unwrap(),
+      Some(CancelReason::MarketClosed)
+    );
+    assert!(opt_cancel_reason_or_empty::deserialize(SpecialDe::SomeI64(-1)).is_err());
+    assert_eq!(
+      opt_cancel_reason_or_empty::deserialize(SpecialDe::SomeU64(3)).unwrap(),
+      Some(CancelReason::Slippage)
+    );
+    assert!(opt_cancel_reason_or_empty::deserialize(SpecialDe::SomeU64(300)).is_err());
+    #[cfg(feature = "strict-serde")]
+    {
+      assert!(opt_cancel_reason_or_empty::deserialize(SpecialDe::SomeI64(99)).is_err());
+      assert!(opt_cancel_reason_or_empty::deserialize(SpecialDe::SomeU64(99)).is_err());
+    }
+    #[cfg(not(feature = "strict-serde"))]
+    {
+      assert_eq!(
+        opt_cancel_reason_or_empty::deserialize(SpecialDe::SomeI64(99)).unwrap(),
+        Some(CancelReason::Other(99))
+      );
+      assert_eq!(
+        opt_cancel_reason_or_empty::deserialize(SpecialDe::SomeU64(99)).unwrap(),
+        Some(CancelReason::Other(99))
+      );
+    }
+
+    // BufferedValue & BufferedDeserializer exhaustive coverage.
+    assert!(BufferedValue::deserialize(SpecialDe::Reject).is_err());
+    assert_eq!(
+      BufferedValue::deserialize(I128Deserializer::<DeValErr>::new(-123))
+        .unwrap()
+        .deserialize_into::<i128, DeValErr>()
+        .unwrap(),
+      -123
+    );
+    assert_eq!(
+      BufferedValue::deserialize(U128Deserializer::<DeValErr>::new(456))
+        .unwrap()
+        .deserialize_into::<u128, DeValErr>()
+        .unwrap(),
+      456
+    );
+    assert_eq!(
+      BufferedValue::deserialize(CharDeserializer::<DeValErr>::new('z'))
+        .unwrap()
+        .deserialize_into::<char, DeValErr>()
+        .unwrap(),
+      'z'
+    );
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct RawBytes(Vec<u8>);
+
+    impl<'de> Deserialize<'de> for RawBytes {
+      fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RawBytesVisitor;
+
+        impl Visitor<'_> for RawBytesVisitor {
+          type Value = RawBytes;
+
+          fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("byte buffer")
+          }
+
+          fn visit_byte_buf<E: DeError>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+            Ok(RawBytes(v))
+          }
+        }
+
+        deserializer.deserialize_byte_buf(RawBytesVisitor)
+      }
+    }
+
+    assert_eq!(
+      BufferedValue::deserialize(BytesDeserializer::<DeValErr>::new(b"ab"))
+        .unwrap()
+        .deserialize_into::<RawBytes, DeValErr>()
+        .unwrap(),
+      RawBytes(b"ab".to_vec())
+    );
+    assert_eq!(
+      BufferedValue::deserialize(SpecialDe::ByteBuf(b"cd".to_vec()))
+        .unwrap()
+        .deserialize_into::<RawBytes, DeValErr>()
+        .unwrap(),
+      RawBytes(b"cd".to_vec())
+    );
+    assert_eq!(
+      BufferedValue::deserialize(SpecialDe::None)
+        .unwrap()
+        .deserialize_into::<Option<u32>, DeValErr>()
+        .unwrap(),
+      None
+    );
+    assert!(
+      BufferedValue::deserialize(SpecialDe::Unit)
+        .unwrap()
+        .deserialize_into::<(), DeValErr>()
+        .is_ok()
+    );
+    assert_eq!(
+      BufferedValue::deserialize(SpecialDe::SomeU64(9))
+        .unwrap()
+        .deserialize_into::<Option<u32>, DeValErr>()
+        .unwrap(),
+      Some(9)
+    );
+
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    struct NewtypeWrap(u32);
+
+    assert_eq!(
+      BufferedValue::deserialize(SpecialDe::NewtypeU64(11))
+        .unwrap()
+        .deserialize_into::<NewtypeWrap, DeValErr>()
+        .unwrap(),
+      NewtypeWrap(11)
+    );
+
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    enum SampleEnum {
+      Unit,
+      Wrapped(u32),
+    }
+
+    assert_eq!(
+      BufferedValue::Str(String::from("Unit"))
+        .deserialize_into::<SampleEnum, DeValErr>()
+        .unwrap(),
+      SampleEnum::Unit
+    );
+    assert_eq!(
+      BufferedValue::Map(std::vec![(
+        BufferedValue::Str(String::from("Wrapped")),
+        BufferedValue::U64(7),
+      )])
+      .deserialize_into::<SampleEnum, DeValErr>()
+      .unwrap(),
+      SampleEnum::Wrapped(7)
+    );
+    assert!(
+      BufferedValue::U64(9)
+        .deserialize_into::<SampleEnum, DeValErr>()
+        .is_err()
+    );
+    assert!(
+      BufferedValue::U64(9)
+        .deserialize_into::<IgnoredAny, DeValErr>()
+        .is_ok()
+    );
+    let bool_de = <BufferedValue as IntoDeserializer<'_, DeValErr>>::into_deserializer(
+      BufferedValue::Bool(true),
+    );
+    assert!(bool::deserialize(bool_de).unwrap());
   }
 }
