@@ -61,6 +61,7 @@ fn network_hosts_rate_limit_headers_and_core_types() {
   assert_eq!(HttpMethod::Post.as_str(), "POST");
 
   let parsed = OstiumRateLimitHeaders::parse([
+    ("Content-Type", "application/json"),
     ("X-RateLimit-Limit", " 120 "),
     ("x-ratelimit-remaining", "42"),
     ("X-RATELIMIT-RESET", "60"),
@@ -531,6 +532,145 @@ mod alloc_tests {
       unpinned.resolve_url(&Endpoints::mainnet()).unwrap(),
       "https://builder.prod.bedrock.ostium.io/v1/pairs?chainId=421614"
     );
+  }
+
+  #[test]
+  fn auth_endpoints_and_rate_limit_edge_cases() {
+    // Endpoints default resolution via EndpointOptions & BuilderWs lookup.
+    let resolved = EndpointOptions::official(ChainId::ArbitrumOne)
+      .resolve()
+      .unwrap();
+    assert_eq!(resolved, Endpoints::mainnet());
+    assert_eq!(
+      resolved.base_url_for(EndpointHost::BuilderWs),
+      "wss://builder.prod.bedrock.ostium.io/v1/prices/stream"
+    );
+
+    // Eip712PrimaryType::type_string & OstiumSignRequest::primary_type for all 5 payloads.
+    assert!(
+      Eip712PrimaryType::OstiumDelegation
+        .type_string()
+        .starts_with("OstiumDelegation(")
+    );
+    assert!(
+      Eip712PrimaryType::Permit
+        .type_string()
+        .starts_with("Permit(")
+    );
+    assert!(
+      Eip712PrimaryType::RemoveCollateralIntent
+        .type_string()
+        .starts_with("RemoveCollateralIntent(")
+    );
+
+    let trader = sample_trader();
+    let now = TimestampSec::new(1_797_304_000);
+    let deadline = TimestampSec::new(now.as_secs() + 30);
+
+    let deleg_req = OstiumSignRequest::for_builder_delegation(
+      ChainId::ArbitrumOne,
+      DelegationSignMessage::new(
+        trader,
+        ChainId::ArbitrumOne.atomic_trading_contract(),
+        Uint256::ZERO,
+        deadline,
+      ),
+    )
+    .unwrap();
+    assert_eq!(
+      deleg_req.primary_type(),
+      Eip712PrimaryType::OstiumDelegation
+    );
+
+    let permit_req = OstiumSignRequest::for_usdc_permit(
+      ChainId::ArbitrumOne,
+      "USD Coin",
+      "2",
+      PermitSignMessage::new(
+        trader,
+        ChainId::ArbitrumOne.trading_storage_contract(),
+        Uint256::MAX,
+        Uint256::ZERO,
+        deadline,
+      ),
+    )
+    .unwrap();
+    assert_eq!(permit_req.primary_type(), Eip712PrimaryType::Permit);
+
+    let open_req =
+      OstiumSignRequest::for_open_intent(ChainId::ArbitrumOne, sample_open_intent(deadline), now)
+        .unwrap();
+    assert_eq!(open_req.primary_type(), Eip712PrimaryType::OpenIntent);
+
+    let close_req = OstiumSignRequest::for_close_intent(
+      ChainId::ArbitrumOne,
+      CloseIntent::new(
+        trader,
+        PairId::new(0),
+        TradeSlotIndex::new(1),
+        TradeId::from_static("151066"),
+        Bps4::FULL,
+        Price18::from_str("79547890000000000000000").unwrap(),
+        100,
+        Uint256::from_u64(43),
+        deadline,
+      ),
+      now,
+    )
+    .unwrap();
+    assert_eq!(close_req.primary_type(), Eip712PrimaryType::CloseIntent);
+
+    let rm_req = OstiumSignRequest::for_remove_collateral_intent(
+      ChainId::ArbitrumOne,
+      RemoveCollateralIntent::new(
+        trader,
+        PairId::new(0),
+        TradeSlotIndex::new(1),
+        TradeId::from_static("151066"),
+        UsdcAmount6::new(2_000_000),
+        Uint256::from_u64(44),
+        deadline,
+      ),
+      now,
+    )
+    .unwrap();
+    assert_eq!(
+      rm_req.primary_type(),
+      Eip712PrimaryType::RemoveCollateralIntent
+    );
+
+    // RateLimitBudget used/can_acquire/retry_after, empty & zero-limit headers, all buckets.
+    let mut tracker = RateLimitTracker::default();
+    assert_eq!(
+      tracker
+        .bucket(RateLimitBucket::Onboard)
+        .config()
+        .max_weight(),
+      10
+    );
+    assert_eq!(
+      tracker
+        .bucket(RateLimitBucket::WsControl)
+        .config()
+        .max_weight(),
+      120
+    );
+    let onboard = tracker.bucket_mut(RateLimitBucket::Onboard);
+    assert_eq!(onboard.used(0), 0);
+    assert!(onboard.can_acquire(0, 1));
+    assert_eq!(onboard.retry_after(0, 1), None);
+    onboard.sync_from_headers(0, &OstiumRateLimitHeaders::default());
+    onboard.sync_from_headers(
+      0,
+      &OstiumRateLimitHeaders::parse([("x-ratelimit-limit", "0")]),
+    );
+    assert_eq!(onboard.config().max_weight(), 10);
+    for _ in 0..10 {
+      onboard.try_acquire(1_000, 1).unwrap();
+    }
+    assert_eq!(onboard.used(1_000), 10);
+    assert!(!onboard.can_acquire(1_000, 1));
+    assert!(onboard.retry_after(1_000, 1).is_some());
   }
 }
 
@@ -1568,5 +1708,272 @@ mod serde_tests {
     assert!(!session.is_connected());
     assert_eq!(session.poll_event(), Some(WsPriceEvent::Disconnected));
     assert_eq!(session.filtered_pairs(), Some(core::slice::from_ref(&btc)));
+  }
+
+  #[test]
+  fn rest_and_ws_edge_cases_and_cache_methods() {
+    let codec = SerdeJson;
+    let trader = sample_trader();
+    let sig65 = EvmSignature65::from_rsv([0x12; 32], [0x34; 32], 27);
+
+    // Non-2xx response through decode_ostium_json + UpstreamProxy is_stale_prices().
+    let status_err = GetStatus
+      .decode(
+        503,
+        br#"{"error":"Service Unavailable","message":"stale","stale":true}"#,
+        &codec,
+      )
+      .unwrap_err();
+    assert!(status_err.is_api());
+    let DecodeError::Api(proxy) = decode_ostium_error(
+      502,
+      br#"{"error":"Failed to reach OHLC upstream."}"#,
+      None,
+      &codec,
+    ) else {
+      panic!("expected UpstreamProxy Api error");
+    };
+    assert!(!proxy.is_stale_prices());
+
+    // Market operations: default/None query parameters and empty pair guards.
+    assert_eq!(
+      GetPairs::new().encode(&codec).unwrap().path_and_query(),
+      "/v1/pairs"
+    );
+    assert!(
+      PostOhlc::new(OhlcRequest::new(
+        PairSymbol::from_static(""),
+        TimestampSec::new(100),
+        TimestampSec::new(200),
+        OhlcResolution::Min60,
+      ))
+      .encode(&codec)
+      .unwrap_err()
+      .is_invalid_parameter()
+    );
+    assert!(
+      GetDepthQuote::new(PairSymbol::from_static(""), Decimal::ONE)
+        .encode(&codec)
+        .unwrap_err()
+        .is_invalid_parameter()
+    );
+    assert!(
+      GetDepthLadder::new(PairSymbol::from_static(""))
+        .encode(&codec)
+        .unwrap_err()
+        .is_invalid_parameter()
+    );
+    assert_eq!(
+      GetDepthLadder::new(PairSymbol::from_static("BTC-USD"))
+        .encode(&codec)
+        .unwrap()
+        .path_and_query(),
+      "/v1/depth/BTC-USD"
+    );
+
+    // Portfolio & subgraph operations: default/None optional filters, GetLimits first/skip, accessors.
+    let expected_trader = "0x98279066957a9eaf627d33983409a548cf3e2207";
+    assert_eq!(
+      GetTrades::new(trader)
+        .encode(&codec)
+        .unwrap()
+        .path_and_query(),
+      std::format!("/v1/trades?trader={expected_trader}")
+    );
+    assert_eq!(
+      GetLimits::new(trader)
+        .encode(&codec)
+        .unwrap()
+        .path_and_query(),
+      std::format!("/v1/limits?trader={expected_trader}")
+    );
+    assert_eq!(
+      GetLimits::new(trader)
+        .with_first(10)
+        .with_skip(5)
+        .encode(&codec)
+        .unwrap()
+        .path_and_query(),
+      std::format!("/v1/limits?trader={expected_trader}&first=10&skip=5")
+    );
+    assert_eq!(
+      GetOrders::new(trader)
+        .encode(&codec)
+        .unwrap()
+        .path_and_query(),
+      std::format!("/v1/orders?trader={expected_trader}")
+    );
+
+    let sg_no_chain = PostSubgraphQuery::<u32>::new(SubgraphRequest::new("{ pairs { id } }"));
+    assert_eq!(sg_no_chain.request().query(), "{ pairs { id } }");
+    assert_eq!(sg_no_chain.chain_id(), None);
+    assert_eq!(
+      sg_no_chain.encode(&codec).unwrap().path_and_query(),
+      "/v1/subgraph/gn"
+    );
+
+    // PostOnboard delegation-only + bad permit signature hex; PostOrderIntent zero-builder w/ fee.
+    let good_deleg = DelegationPayload::new(
+      ChainId::ArbitrumOne.atomic_trading_contract(),
+      Uint256::ZERO,
+      TimestampSec::new(1_800_000_000),
+      sig65,
+    );
+    assert!(
+      PostOnboard::new(
+        OnboardRequest::new(ChainId::ArbitrumOne, trader).with_delegation(good_deleg)
+      )
+      .encode(&codec)
+      .is_ok()
+    );
+    let bad_permit = PermitPayload::new(
+      Uint256::MAX,
+      Uint256::ZERO,
+      TimestampSec::new(1_800_000_000),
+      HexBytes::from_static("not-hex"),
+    );
+    assert!(
+      PostOnboard::new(OnboardRequest::new(ChainId::ArbitrumOne, trader).with_permit(bad_permit))
+        .encode(&codec)
+        .unwrap_err()
+        .is_invalid_hex()
+    );
+
+    let bad_builder_open = OpenIntent::new(
+      UsdcAmount6::new(50_000_000),
+      Price18::from_str("79680280000000000000000").unwrap(),
+      Price18::ZERO,
+      Price18::ZERO,
+      trader,
+      Leverage2::new(1000),
+      PairId::new(0),
+      true,
+      false,
+      EvmAddress::ZERO,
+      10,
+      Uint256::from_u64(100),
+      Uint256::from_u64(42),
+      TimestampSec::new(1_800_000_030),
+    );
+    assert!(
+      PostOrderIntent::new(OrderIntentRequest::open(
+        ChainId::ArbitrumOne,
+        bad_builder_open,
+        HexBytes::from(sig65),
+      ))
+      .encode(&codec)
+      .unwrap_err()
+      .is_invalid_parameter()
+    );
+
+    // PriceCache is_empty/prices/clear & WsPriceSession edge paths.
+    let btc = PairSymbol::from_static("BTC-USD");
+    let eur = PairSymbol::from_static("EUR-USD");
+    let sol = PairSymbol::from_static("SOL-USD");
+
+    let empty_filtered = WsPriceSession::filtered(WsPriceSessionConfig::default(), &[]);
+    assert!(empty_filtered.is_unfiltered());
+    assert_eq!(empty_filtered.config(), WsPriceSessionConfig::default());
+
+    let mut session =
+      WsPriceSession::filtered(WsPriceSessionConfig::default(), core::slice::from_ref(&btc));
+    assert!(session.price_cache().is_empty());
+    assert!(session.price_cache().prices().is_empty());
+
+    // Disconnected no-ops & filter updates without outbound control frames.
+    session.on_disconnected();
+    assert!(session.poll_event().is_none());
+    session.on_tick(500);
+    assert!(session.poll_outbound().is_none());
+    assert!(!session.subscribe(&[], &codec).unwrap());
+    assert!(
+      !session
+        .subscribe(core::slice::from_ref(&eur), &codec)
+        .unwrap()
+    );
+    assert!(!session.unsubscribe(&[], &codec).unwrap());
+    assert!(
+      !session
+        .unsubscribe(core::slice::from_ref(&eur), &codec)
+        .unwrap()
+    );
+    assert!(session.poll_outbound().is_none());
+
+    // Connected edge paths: duplicate subscribe, absent unsubscribe, whitespace frame, pong, idle
+    // tick, non-UTF-8 codec error, and PriceCache::clear.
+    session.on_connected(1_000);
+    let _ = session.poll_event();
+    assert!(
+      !session
+        .subscribe(core::slice::from_ref(&btc), &codec)
+        .unwrap()
+    );
+    assert!(
+      !session
+        .unsubscribe(core::slice::from_ref(&sol), &codec)
+        .unwrap()
+    );
+    session.on_text_frame(1_010, "   \r\n\t ", &codec).unwrap();
+    assert!(session.poll_event().is_none());
+
+    session
+      .on_text_frame(
+        1_020,
+        r#"{
+          "type": "snapshot",
+          "seq": {"BTC-USD": 1},
+          "data": [{
+            "feed_id": "0x7404e3d104ea7841c3d9e6fd20adfe99b4ad586bc08d8f3bd3afef894cf184de",
+            "pair": "BTC-USD",
+            "from": "BTC",
+            "to": "USD",
+            "bid": 100.0,
+            "mid": 100.5,
+            "ask": 101.0,
+            "isMarketOpen": true,
+            "isDayTradingClosed": false,
+            "secondsToToggleIsDayTradingClosed": -1,
+            "timestampSeconds": 1710000000
+          }]
+        }"#,
+        &codec,
+      )
+      .unwrap();
+    let mut cache_clone = session.price_cache().clone();
+    assert!(!cache_clone.is_empty());
+    assert_eq!(cache_clone.prices().len(), 1);
+    cache_clone.clear();
+    assert!(cache_clone.is_empty());
+    assert!(!cache_clone.resync_needed());
+
+    session.on_pong(1_500);
+    session.on_tick(1_505);
+    assert!(session.poll_outbound().is_none());
+
+    struct NonUtf8Codec;
+
+    impl JsonCodec for NonUtf8Codec {
+      fn encode_vec<T: serde::Serialize + ?Sized>(
+        &self,
+        _value: &T,
+      ) -> Result<std::vec::Vec<u8>, tidecurl_utils::JsonError> {
+        Ok(std::vec![0xff, 0xfe])
+      }
+
+      fn decode_slice<T: serde::de::DeserializeOwned>(
+        &self,
+        bytes: &[u8],
+      ) -> Result<T, tidecurl_utils::JsonError> {
+        SerdeJson.decode_slice(bytes)
+      }
+    }
+
+    let utf8_err = session
+      .subscribe(core::slice::from_ref(&sol), &NonUtf8Codec)
+      .unwrap_err();
+    assert!(matches!(
+      utf8_err,
+      WsProtocolError::Decode(DecodeError::InvalidUtf8(_))
+    ));
   }
 }
