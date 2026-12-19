@@ -13,13 +13,25 @@ categories = ["api-bindings", "network-programming", "no-std"]
 [features]
 default = ["std"]
 alloc = ["ostiumcurl-types/alloc", "ostiumcurl-proto/alloc"]
-std = ["ostiumcurl-types/std", "ostiumcurl-proto/std"]
+std = ["ostiumcurl-types/std", "ostiumcurl-proto/std", "thiserror/std"]
 serde = ["ostiumcurl-types/serde", "ostiumcurl-proto/serde"]
-strict-serde = ["serde", "ostiumcurl-types/strict-serde", "ostiumcurl-proto/strict-serde"]
+strict-serde = [
+  "serde",
+  "ostiumcurl-types/strict-serde",
+  "ostiumcurl-proto/strict-serde",
+]
+transport = ["dep:tidecurl-transport"]
+ureq = ["transport", "tidecurl-transport?/ureq"]
+reqwest = ["transport", "tidecurl-transport?/reqwest"]
+tungstenite = ["transport", "tidecurl-transport?/tungstenite"]
+tokio-tungstenite = ["transport", "tidecurl-transport?/tokio-tungstenite"]
 
 [dependencies]
 ostiumcurl-proto.workspace = true
 ostiumcurl-types.workspace = true
+thiserror.workspace = true
+tidecurl-transport = { workspace = true, optional = true }
+vitrina.workspace = true
 
 [lints]
 workspace = true

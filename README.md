@@ -24,7 +24,7 @@ workspace architecture covering RWA-first perpetuals (stocks, crypto, FX, ETFs, 
 
 | Crate | Role |
 |-------|------|
-| [`ostiumcurl`] | Umbrella facade re-exporting `ostiumcurl-types` and `ostiumcurl-proto`, plus future HTTP/WebSocket drivers and CLI |
+| [`ostiumcurl`] | Umbrella facade re-exporting `ostiumcurl-types`, `ostiumcurl-proto`, and optional `tidecurl-transport` sync/async HTTP (`ureq` / `reqwest`) and `/v1/prices/stream` WebSocket (`tungstenite` / `tokio-tungstenite`) clients |
 | [`ostiumcurl-proto`] | Transport-blind Sans-I/O protocol core (Builder REST/WS codecs, Arbitrum contract ABI / calldata builders, gasless EIP-712 intent signing, and subgraph query helpers) |
 | [`ostiumcurl-types`] | Pure `no_std` wire data models and `serde` / `strict-serde` codecs for Ostium's REST and WebSocket APIs |
 
