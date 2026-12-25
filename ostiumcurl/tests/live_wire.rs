@@ -6,6 +6,8 @@
 //! testnet (`builder.stage.bedrock.ostium.io`) and Arbitrum One mainnet
 //! (`builder.prod.bedrock.ostium.io`) via `.github/workflows/live-public.yml`.
 
+// `packvec::Utf8Bytes` has immutable `Eq`/`Ord`/`Hash`; its internal `UnsafeCell` is layout-only.
+#![allow(clippy::mutable_key_type)]
 #![cfg(all(
   feature = "std",
   feature = "ureq",
@@ -191,17 +193,18 @@ fn pick_two_active_pairs(pairs: &[ListedPair]) -> (Option<PairSymbol>, Option<Pa
 }
 
 fn extract_first_trader(data: Option<&JsonValue>, entity_key: &'static str) -> Option<EvmAddress> {
-  let root = data?.try_unwrap_object_ref()?;
+  let root = data?.try_unwrap_object_ref().ok()?;
   let rows = root
     .get(&Utf8Bytes::from_static(entity_key))?
-    .try_unwrap_array_ref()?;
+    .try_unwrap_array_ref()
+    .ok()?;
   for row in rows.iter() {
-    let Some(obj) = row.try_unwrap_object_ref() else {
+    let Ok(obj) = row.try_unwrap_object_ref() else {
       continue;
     };
     let Some(raw) = obj
       .get(&Utf8Bytes::from_static("trader"))
-      .and_then(|v| v.try_unwrap_str_ref())
+      .and_then(|v| v.try_unwrap_str_ref().ok())
     else {
       continue;
     };
