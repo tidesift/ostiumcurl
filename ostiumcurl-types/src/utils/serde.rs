@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, string::String, vec::Vec};
 
 use crate::{
   Utf8Bytes,
+  decimal::StringU64,
   enums::CancelReason,
   ids::{EvmAddress, PairId, ScheduleId, TimestampSec, TradeSlotIndex, TxHash},
 };
@@ -158,6 +159,72 @@ pub(crate) mod opt_timestamp_sec_as_str {
     deserializer: D,
   ) -> Result<Option<TimestampSec>, D::Error> {
     deserializer.deserialize_option(OptTimestampSecStrOrIntVisitor)
+  }
+}
+
+/// Optional [`StringU64`] where an empty string `""` or `null` deserializes to `None`.
+pub(crate) mod opt_string_u64_or_empty {
+  use super::*;
+
+  struct OptStringU64Visitor;
+
+  impl<'de> Visitor<'de> for OptStringU64Visitor {
+    type Value = Option<StringU64>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+      formatter.write_str("an optional u64 decimal string, empty string, integer, or null")
+    }
+
+    fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
+      Ok(None)
+    }
+
+    fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+      Ok(None)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+      deserializer.deserialize_any(OptStringU64Visitor)
+    }
+
+    fn visit_u64<E: Error>(self, value: u64) -> Result<Self::Value, E> {
+      Ok(Some(StringU64::new(value)))
+    }
+
+    fn visit_i64<E: Error>(self, value: i64) -> Result<Self::Value, E> {
+      u64::try_from(value)
+        .map(|v| Some(StringU64::new(v)))
+        .map_err(|_| E::custom(format_args!("StringU64 out of range: {value}")))
+    }
+
+    fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+      if value.is_empty() {
+        Ok(None)
+      } else {
+        value
+          .parse::<u64>()
+          .map(|v| Some(StringU64::new(v)))
+          .map_err(|_| E::custom(format_args!("invalid StringU64 string `{value}`")))
+      }
+    }
+  }
+
+  #[inline]
+  pub(crate) fn serialize<S: Serializer>(
+    value: &Option<StringU64>,
+    serializer: S,
+  ) -> Result<S::Ok, S::Error> {
+    match value {
+      Some(v) => v.serialize(serializer),
+      None => serializer.serialize_none(),
+    }
+  }
+
+  #[inline]
+  pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+    deserializer: D,
+  ) -> Result<Option<StringU64>, D::Error> {
+    deserializer.deserialize_option(OptStringU64Visitor)
   }
 }
 

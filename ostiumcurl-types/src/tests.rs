@@ -352,18 +352,27 @@ fn closed_enums_and_cancel_reason_core() {
     WsAckFor::Unsubscribe
   );
 
-  // All 16 Solidity CancelReason variants (0..=15) + open Other(u8).
+  // All 16 Solidity CancelReason variants (0..=15), subgraph Timeout, and open Other(u8).
   for code in 0_u8..=15 {
     let reason = CancelReason::from_u8(code);
     assert!(!reason.is_other());
-    assert_eq!(reason.as_u8(), code);
+    assert_eq!(reason.as_u8(), Some(code));
     let name = reason.as_str().unwrap();
     assert_eq!(CancelReason::from_str(name).unwrap(), reason);
     assert_eq!(reason.to_string(), name);
   }
+  assert_eq!(
+    CancelReason::from_str("TIMEOUT").unwrap(),
+    CancelReason::Timeout
+  );
+  assert_eq!(CancelReason::Timeout.as_str(), Some("TIMEOUT"));
+  assert_eq!(CancelReason::Timeout.as_u8(), None);
+  assert_eq!(CancelReason::Timeout.to_string(), "TIMEOUT");
+  assert!(u8::try_from(CancelReason::Timeout).is_err());
+
   let future = CancelReason::from_u8(99);
   assert!(future.is_other());
-  assert_eq!(future.as_u8(), 99);
+  assert_eq!(future.as_u8(), Some(99));
   assert_eq!(future.as_str(), None);
   assert_eq!(future.to_string(), "OTHER(99)");
 }
@@ -743,7 +752,8 @@ fn core_decimal_scaled_hex_ids_and_enums_exhaustive() {
 
   assert!(CancelReason::from_str("UNKNOWN").is_err());
   assert_eq!(CancelReason::from(3_u8), CancelReason::Slippage);
-  assert_eq!(u8::from(CancelReason::Slippage), 3);
+  assert_eq!(u8::try_from(CancelReason::Slippage).unwrap(), 3);
+  assert!(u8::try_from(CancelReason::Timeout).is_err());
   assert_eq!(
     CancelReason::try_from("SLIPPAGE").unwrap(),
     CancelReason::Slippage
@@ -860,6 +870,10 @@ mod core_serde_tests {
       serde_json::to_string(&reason_str).unwrap(),
       r#""DAY_TRADE_NOT_ALLOWED""#
     );
+    let timeout_str: CancelReason = serde_json::from_str(r#""TIMEOUT""#).unwrap();
+    assert_eq!(timeout_str, CancelReason::Timeout);
+    assert_eq!(serde_json::to_string(&timeout_str).unwrap(), r#""TIMEOUT""#);
+
     let reason_int: CancelReason = serde_json::from_str("2").unwrap();
     assert_eq!(reason_int, CancelReason::MarketClosed);
 
@@ -1467,7 +1481,13 @@ mod alloc_tests {
     }
     assert_eq!(RestingLimitType::from("CUSTOM").as_str(), "CUSTOM");
 
-    for s in ["Market", "Limit", "Stop", "REMOVE_COLLATERAL"] {
+    for s in [
+      "Market",
+      "Limit",
+      "Stop",
+      "REMOVE_COLLATERAL",
+      "TOP_UP_COLLATERAL",
+    ] {
       let v = SubgraphOrderType::from(s);
       assert!(!v.is_other());
       assert_eq!(v.as_str(), s);
@@ -1481,6 +1501,7 @@ mod alloc_tests {
       "StopLoss",
       "Liquidation",
       "RemoveCollateral",
+      "TopUpCollateral",
       "CloseDayTrade",
     ] {
       let v = OrderAction::from(s);
@@ -1893,7 +1914,10 @@ mod serde_fixture_tests {
     }"#;
     let limits: LimitsResponse = serde_json::from_str(limits_raw).unwrap();
     assert_eq!(limits.limits()[0].limit_type(), &RestingLimitType::Stop);
-    assert_eq!(limits.limits()[0].order_id(), StringU64::new(2_189_730));
+    assert_eq!(
+      limits.limits()[0].order_id(),
+      Some(StringU64::new(2_189_730))
+    );
 
     let orders_raw = r#"{
       "trader": "0x98279066957a9eaf627d33983409a548cf3e2207",
@@ -2380,7 +2404,8 @@ mod serde_fixture_tests {
     };
 
     use crate::utils::serde::{
-      BufferedValue, opt_cancel_reason_or_empty, opt_timestamp_sec_as_str, timestamp_sec_as_str,
+      BufferedValue, opt_cancel_reason_or_empty, opt_string_u64_or_empty, opt_timestamp_sec_as_str,
+      timestamp_sec_as_str,
     };
 
     enum SpecialDe {
@@ -2791,6 +2816,8 @@ mod serde_fixture_tests {
     struct OptHelpers {
       #[serde(with = "crate::utils::serde::opt_timestamp_sec_as_str")]
       ts: Option<TimestampSec>,
+      #[serde(with = "crate::utils::serde::opt_string_u64_or_empty")]
+      id: Option<StringU64>,
       #[serde(with = "crate::utils::serde::opt_evm_address_or_empty")]
       addr: Option<EvmAddress>,
       #[serde(with = "crate::utils::serde::opt_tx_hash_or_empty")]
@@ -2801,6 +2828,7 @@ mod serde_fixture_tests {
 
     let filled_helpers = OptHelpers {
       ts: Some(TimestampSec::new(1_800_000_000)),
+      id: Some(StringU64::new(42)),
       addr: Some(EvmAddress::ZERO),
       tx: Some(TxHash::ZERO),
       reason: Some(CancelReason::Slippage),
@@ -2813,6 +2841,7 @@ mod serde_fixture_tests {
 
     let empty_helpers = OptHelpers {
       ts: None,
+      id: None,
       addr: None,
       tx: None,
       reason: None,
@@ -2823,8 +2852,31 @@ mod serde_fixture_tests {
       empty_helpers
     );
     assert_eq!(
-      serde_json::from_str::<OptHelpers>(r#"{"ts":"","addr":"","tx":"","reason":""}"#).unwrap(),
+      serde_json::from_str::<OptHelpers>(r#"{"ts":"","id":"","addr":"","tx":"","reason":""}"#)
+        .unwrap(),
       empty_helpers
+    );
+
+    assert!(opt_string_u64_or_empty::deserialize(BoolDeserializer::<DeValErr>::new(true)).is_err());
+    assert_eq!(
+      opt_string_u64_or_empty::deserialize(SpecialDe::None).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_string_u64_or_empty::deserialize(SpecialDe::Unit).unwrap(),
+      None
+    );
+    assert_eq!(
+      opt_string_u64_or_empty::deserialize(SpecialDe::SomeU64(200)).unwrap(),
+      Some(StringU64::new(200))
+    );
+    assert_eq!(
+      opt_string_u64_or_empty::deserialize(SpecialDe::SomeI64(200)).unwrap(),
+      Some(StringU64::new(200))
+    );
+    assert!(opt_string_u64_or_empty::deserialize(SpecialDe::SomeI64(-1)).is_err());
+    assert!(
+      opt_string_u64_or_empty::deserialize(StrDeserializer::<DeValErr>::new("not-u64")).is_err()
     );
 
     assert!(
