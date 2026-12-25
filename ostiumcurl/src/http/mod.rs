@@ -7,12 +7,15 @@ use ostiumcurl_proto::{
 #[cfg(feature = "serde")]
 use ostiumcurl_proto::{DefaultJsonCodec, HttpOperation, JsonCodec, parse_request_id};
 use ostiumcurl_types::ChainId;
+pub use tidecurl_transport::FailedResponse;
 #[cfg(any(feature = "ureq", feature = "reqwest"))]
 use tidecurl_transport::HttpClientOptions;
 #[cfg(feature = "reqwest")]
 use tidecurl_transport::ReqwestTransport;
 #[cfg(feature = "ureq")]
 use tidecurl_transport::UreqTransport;
+#[cfg(feature = "serde")]
+use tidecurl_transport::http_types::{HeaderMap, Response};
 use tidecurl_transport::{
   AsyncHttpTransport, HttpOptionsError, RawHttpRequest, RawHttpResponse, SyncHttpTransport,
   http_types::{HeaderValue, header::CONTENT_TYPE},
@@ -40,9 +43,9 @@ pub enum HttpClientError<E> {
   #[error("HTTP transport failed: {0}")]
   Transport(#[source] E),
 
-  /// Decoding the HTTP response status or body failed.
+  /// Decoding the HTTP response status or body failed, preserving the full raw HTTP response.
   #[error("failed to decode Ostium HTTP response: {0}")]
-  Decode(#[from] DecodeError),
+  Decode(#[from] FailedResponse<DecodeError>),
 }
 
 /// Converts a protocol-layer [`EncodedRequest`] into a wire-ready [`RawHttpRequest`] targeting
@@ -68,12 +71,11 @@ pub fn build_raw_request(
 }
 
 #[cfg(feature = "serde")]
-fn attach_request_id(err: DecodeError, response: &RawHttpResponse) -> DecodeError {
+fn attach_request_id(err: DecodeError, headers: &HeaderMap) -> DecodeError {
   match err {
     DecodeError::Api(api) if api.request_id().is_none() => {
       if let Some(id) = parse_request_id(
-        response
-          .headers()
+        headers
           .iter()
           .filter_map(|(k, v)| v.to_str().ok().map(|val| (k.as_str(), val))),
       ) {
@@ -84,6 +86,19 @@ fn attach_request_id(err: DecodeError, response: &RawHttpResponse) -> DecodeErro
     }
     other => other,
   }
+}
+
+#[cfg(feature = "serde")]
+fn decode_operation_response<Op: HttpOperation, C: JsonCodec>(
+  operation: &Op,
+  response: RawHttpResponse,
+  codec: &C,
+) -> Result<Response<Op::Response>, FailedResponse<DecodeError>> {
+  response.decode_with(|raw| {
+    operation
+      .decode(raw.status_code(), raw.body(), codec)
+      .map_err(|err| attach_request_id(err, raw.headers()))
+  })
 }
 
 /// Synchronous Ostium HTTP client backed by any [`SyncHttpTransport`].
@@ -154,7 +169,11 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
     self.transport.send(raw).map_err(HttpClientError::Transport)
   }
 
-  /// Encodes, transmits, and decodes a typed [`HttpOperation`] using [`DefaultJsonCodec`].
+  /// Encodes, transmits, and decodes a typed [`HttpOperation`] using [`DefaultJsonCodec`],
+  /// returning the full [`http::Response`](Response) with status, version, headers, and decoded
+  /// body.
+  ///
+  /// Call `.into_body()` on the returned response to take ownership of the decoded value.
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -163,11 +182,15 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
   pub fn execute<Op: HttpOperation>(
     &self,
     operation: &Op,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     self.execute_with_codec(operation, &DefaultJsonCodec::default())
   }
 
-  /// Encodes, transmits, and decodes a typed [`HttpOperation`] using a custom [`JsonCodec`].
+  /// Encodes, transmits, and decodes a typed [`HttpOperation`] using a custom [`JsonCodec`],
+  /// returning the full [`http::Response`](Response) with status, version, headers, and decoded
+  /// body.
+  ///
+  /// Call `.into_body()` on the returned response to take ownership of the decoded value.
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -177,12 +200,10 @@ impl<T: SyncHttpTransport> SyncHttpClient<T> {
     &self,
     operation: &Op,
     codec: &C,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     let encoded = operation.encode(codec)?;
     let response = self.send_encoded(encoded)?;
-    operation
-      .decode(response.status_code(), response.body(), codec)
-      .map_err(|err| HttpClientError::Decode(attach_request_id(err, &response)))
+    decode_operation_response(operation, response, codec).map_err(HttpClientError::from)
   }
 }
 
@@ -260,7 +281,10 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   }
 
   /// Encodes, transmits asynchronously, and decodes a typed [`HttpOperation`] using
-  /// [`DefaultJsonCodec`].
+  /// [`DefaultJsonCodec`], returning the full [`http::Response`](Response) with status, version,
+  /// headers, and decoded body.
+  ///
+  /// Call `.into_body()` on the returned response to take ownership of the decoded value.
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -269,14 +293,17 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
   pub async fn execute<Op: HttpOperation>(
     &self,
     operation: &Op,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     self
       .execute_with_codec(operation, &DefaultJsonCodec::default())
       .await
   }
 
   /// Encodes, transmits asynchronously, and decodes a typed [`HttpOperation`] using a custom
-  /// [`JsonCodec`].
+  /// [`JsonCodec`], returning the full [`http::Response`](Response) with status, version,
+  /// headers, and decoded body.
+  ///
+  /// Call `.into_body()` on the returned response to take ownership of the decoded value.
   #[cfg(feature = "serde")]
   #[cfg_attr(
     docsrs,
@@ -286,12 +313,10 @@ impl<T: AsyncHttpTransport> AsyncHttpClient<T> {
     &self,
     operation: &Op,
     codec: &C,
-  ) -> Result<Op::Response, HttpClientError<T::Error>> {
+  ) -> Result<Response<Op::Response>, HttpClientError<T::Error>> {
     let encoded = operation.encode(codec)?;
     let response = self.send_encoded(encoded).await?;
-    operation
-      .decode(response.status_code(), response.body(), codec)
-      .map_err(|err| HttpClientError::Decode(attach_request_id(err, &response)))
+    decode_operation_response(operation, response, codec).map_err(HttpClientError::from)
   }
 }
 
