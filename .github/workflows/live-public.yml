@@ -1,0 +1,103 @@
+name: Live Public Wire
+
+# Zero-secret live REST, Subgraph, Legacy Metadata, and WebSocket wire verification under
+# `strict-serde`.
+#
+# Runs against both Ostium Arbitrum Sepolia Testnet (`builder.stage.bedrock.ostium.io`) and
+# Arbitrum One Mainnet (`builder.prod.bedrock.ostium.io`) public endpoints to catch schema drift,
+# new enum variants, and WebSocket frame changes before changes are merged or released.
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'COPYRIGHT'
+      - 'LICENSE-*'
+      - '**.txt'
+  pull_request:
+    paths-ignore:
+      - 'COPYRIGHT'
+      - 'LICENSE-*'
+      - '**.txt'
+  workflow_dispatch:
+  schedule:
+    # Weekly on Sunday at 03:17 UTC to catch upstream schema drift promptly.
+    - cron: '17 3 * * 0'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -C debuginfo=0 -C codegen-units=16
+  RUST_BACKTRACE: 1
+
+jobs:
+  offline-guard-and-fixtures:
+    name: offline-guard-and-fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cache cargo build and registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-live-public-offline-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-live-public-offline-
+
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+
+      - name: Run offline types tests, coverage guard, and sanitized live fixtures
+        run: |
+          cargo test -p ostiumcurl-types --all-features
+          cargo test -p ostiumcurl --features std,serde,strict-serde --test live_coverage_guard --test live_fixtures
+          cargo test -p ostiumcurl --features std,serde --test live_fixtures
+
+  live-public:
+    name: live-public (${{ matrix.network }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - network: testnet
+          - network: mainnet
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Cache cargo build and registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-live-public-${{ hashFiles('**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-live-public-
+
+      - name: Install Rust
+        run: rustup update stable --no-self-update && rustup default stable
+
+      - name: Tier 0 — public REST, Subgraph, Legacy & WS strict-serde wire checks (${{ matrix.network }})
+        env:
+          OSTIUMCURL_LIVE_ENV: ${{ matrix.network }}
+        run: |
+          cargo test -p ostiumcurl --features ureq,reqwest,tungstenite,tokio-tungstenite,strict-serde --test live_wire tier0_ -- --ignored --test-threads=1 --nocapture

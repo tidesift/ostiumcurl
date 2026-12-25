@@ -33,6 +33,9 @@ thiserror.workspace = true
 tidecurl-transport = { workspace = true, optional = true }
 vitrina.workspace = true
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "net", "time", "macros"] }
+
 [lints]
 workspace = true
 
