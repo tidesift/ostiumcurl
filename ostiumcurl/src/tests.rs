@@ -221,6 +221,13 @@ mod http_tests {
       async_reqs[0].url(),
       "https://stage.ostium.example/v1/status"
     );
+
+    let _: fn(
+      crate::FailedResponse<ostiumcurl_proto::DecodeError>,
+    ) -> crate::HttpClientError<MockErr> = crate::HttpClientError::from;
+    let _: fn(
+      crate::http::FailedResponse<ostiumcurl_proto::DecodeError>,
+    ) -> crate::HttpClientError<MockErr> = crate::HttpClientError::from;
   }
 
   #[cfg(feature = "ureq")]
@@ -285,21 +292,26 @@ mod serde_transport_tests {
     task::{Context, Poll, Waker},
     time::Duration,
   };
-  use std::{collections::VecDeque, sync::Mutex};
+  use std::{collections::VecDeque, error::Error as _, sync::Mutex};
 
   use ostiumcurl_proto::{
-    DecodeError, EndpointOptions, Endpoints, HttpMethod, WsPriceEvent,
+    DecodeError, EndpointOptions, Endpoints, HttpMethod, OstiumRateLimitHeaders, WsPriceEvent,
     http::market::{GetLegacyLatestPrice, GetStatus},
+    parse_request_id,
   };
   use ostiumcurl_types::{ChainId, PairSymbol, WsAckFor};
   use tidecurl_transport::{
     AsyncHttpTransport, AsyncWsConnector, AsyncWsTransport, BoxHttpFuture, BoxWsFuture,
     RawHttpRequest, RawHttpResponse, ResolvedWsConnectOptions, SyncHttpTransport, SyncWsConnector,
     SyncWsTransport, WsFrame,
-    http_types::{HeaderMap, HeaderName, HeaderValue, StatusCode, Version},
+    http_types::{
+      HeaderMap, HeaderName, HeaderValue, StatusCode, Version,
+      header::{CONTENT_TYPE, RETRY_AFTER},
+    },
   };
 
   use crate::{
+    FailedResponse,
     http::{AsyncHttpClient, HttpClientError, SyncHttpClient},
     ws::{AsyncWsClient, SyncWsClient, WsClientOptions},
   };
@@ -379,41 +391,128 @@ mod serde_transport_tests {
     )
   }
 
+  fn parse_rate_limits(headers: &HeaderMap) -> OstiumRateLimitHeaders {
+    OstiumRateLimitHeaders::parse(
+      headers
+        .iter()
+        .filter_map(|(k, v)| v.to_str().ok().map(|val| (k.as_str(), val))),
+    )
+  }
+
+  fn extract_request_id(headers: &HeaderMap) -> Option<String> {
+    parse_request_id(
+      headers
+        .iter()
+        .filter_map(|(k, v)| v.to_str().ok().map(|val| (k.as_str(), val))),
+    )
+    .map(|id| id.as_str().to_owned())
+  }
+
+  fn ostium_headers(req_id: &'static str, remaining: &'static str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+      HeaderName::from_static("x-request-id"),
+      HeaderValue::from_static(req_id),
+    );
+    headers.insert(
+      HeaderName::from_static("x-ratelimit-limit"),
+      HeaderValue::from_static("120"),
+    );
+    headers.insert(
+      HeaderName::from_static("x-ratelimit-remaining"),
+      HeaderValue::from_static(remaining),
+    );
+    headers.insert(
+      HeaderName::from_static("x-ratelimit-reset"),
+      HeaderValue::from_static("60"),
+    );
+    headers
+  }
+
+  fn html_headers(content_type: &'static str, req_id: &'static str) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
+      HeaderName::from_static("x-request-id"),
+      HeaderValue::from_static(req_id),
+    );
+    headers
+  }
+
   #[test]
   fn sync_and_async_http_execute_and_enrich_request_id() {
     let status_body =
       br#"{"status":"ok","prices":{"pairs":89,"stale":false,"lastTickAt":1797304371163},"time":1797304371569}"#;
-    let mut err_headers = HeaderMap::new();
-    err_headers.insert(
-      HeaderName::from_static("x-request-id"),
-      HeaderValue::from_static("req-ostium-7"),
-    );
+    let mut sync_err_headers = ostium_headers("req-ostium-7", "0");
+    sync_err_headers.insert(RETRY_AFTER, HeaderValue::from_static("12"));
     let err_body = br#"{"error":"Too Many Requests","message":"Rate limit exceeded"}"#;
 
     let mock = MockHttp::new(vec![
       Ok(raw_response_with_headers(
         200,
-        HeaderMap::new(),
+        ostium_headers("req-ostium-ok-sync", "119"),
         status_body,
       )),
-      Ok(raw_response_with_headers(429, err_headers, err_body)),
+      Ok(raw_response_with_headers(429, sync_err_headers, err_body)),
       Err(MockErr("connection refused")),
     ]);
     let client = SyncHttpClient::official(ChainId::ArbitrumOne, mock);
 
-    let status = client.execute(&GetStatus).unwrap();
+    let status_resp = client.execute(&GetStatus).unwrap();
+    assert_eq!(status_resp.status(), StatusCode::OK);
+    assert_eq!(status_resp.version(), Version::HTTP_11);
+    assert_eq!(
+      extract_request_id(status_resp.headers()).as_deref(),
+      Some("req-ostium-ok-sync")
+    );
+    let ok_limits = parse_rate_limits(status_resp.headers());
+    assert_eq!(ok_limits.ratelimit_limit(), Some(120));
+    assert_eq!(ok_limits.ratelimit_remaining(), Some(119));
+    assert_eq!(ok_limits.ratelimit_reset_secs(), Some(60));
+    let status = status_resp.into_body();
     assert!(status.is_healthy());
     assert_eq!(status.prices().pairs(), 89);
 
     let rl_err = client.execute(&GetStatus).unwrap_err();
     assert!(rl_err.is_decode());
-    match rl_err {
-      HttpClientError::Decode(DecodeError::Api(api)) => {
+    assert!(rl_err.to_string().contains("(HTTP 429)"));
+    assert!(rl_err.source().is_some());
+    let failed: FailedResponse<DecodeError> = match rl_err {
+      HttpClientError::Decode(failed) => failed,
+      other => panic!("expected Decode error with FailedResponse, got {other:?}"),
+    };
+    assert_eq!(failed.response().status(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(failed.response().status_code(), 429);
+    assert_eq!(
+      failed.response().retry_after(),
+      Some(Duration::from_secs(12))
+    );
+    assert_eq!(
+      failed.response().headers().get("x-request-id").unwrap(),
+      "req-ostium-7"
+    );
+    assert_eq!(
+      failed
+        .response()
+        .headers()
+        .get("x-ratelimit-remaining")
+        .unwrap(),
+      "0"
+    );
+    assert_eq!(failed.response().body(), err_body);
+    assert!(failed.source().is_some());
+    match failed.error() {
+      DecodeError::Api(api) => {
         assert!(api.is_rate_limit());
+        assert_eq!(api.status(), 429);
+        assert_eq!(api.error(), "Too Many Requests");
+        assert_eq!(api.detail(), "Rate limit exceeded");
         assert_eq!(api.request_id(), Some("req-ostium-7"));
       }
       other => panic!("expected Api error with request id, got {other:?}"),
     }
+    let rewrapped: HttpClientError<MockErr> = failed.into();
+    assert!(rewrapped.is_decode());
 
     let transport_err = client.execute(&GetStatus).unwrap_err();
     assert!(transport_err.is_transport());
@@ -427,23 +526,165 @@ mod serde_transport_tests {
     );
 
     let legacy_body = br#"{"feed_id":"0x0730076c3c0f5da594eb635c5d5a22116233bdb2a9c2977279cc348b8b8ce917","bid":1.0736,"mid":1.07375,"ask":1.0738,"isMarketOpen":true,"isDayTradingClosed":false,"secondsToToggleIsDayTradingClosed":-1,"from":"EUR","to":"USD","timestampSeconds":1797304381}"#;
+    let mut async_err_headers = ostium_headers("req-ostium-async-429", "0");
+    async_err_headers.insert(RETRY_AFTER, HeaderValue::from_static("7"));
     let async_client = AsyncHttpClient::from_endpoint_options(
       &EndpointOptions::official(ChainId::ArbitrumSepolia)
         .with_legacy_metadata_url("https://meta.ostium.example"),
-      MockHttp::new(vec![Ok(raw_response_with_headers(
-        200,
-        HeaderMap::new(),
-        legacy_body,
-      ))]),
+      MockHttp::new(vec![
+        Ok(raw_response_with_headers(
+          200,
+          ostium_headers("req-ostium-ok-async", "88"),
+          legacy_body,
+        )),
+        Ok(raw_response_with_headers(429, async_err_headers, err_body)),
+      ]),
     )
     .unwrap();
-    let tick = block_on(async_client.execute(&GetLegacyLatestPrice::new("EURUSD"))).unwrap();
+    let tick_resp = block_on(async_client.execute(&GetLegacyLatestPrice::new("EURUSD"))).unwrap();
+    assert_eq!(tick_resp.status(), StatusCode::OK);
+    assert_eq!(
+      extract_request_id(tick_resp.headers()).as_deref(),
+      Some("req-ostium-ok-async")
+    );
+    assert_eq!(
+      parse_rate_limits(tick_resp.headers()).ratelimit_remaining(),
+      Some(88)
+    );
+    let tick = tick_resp.into_body();
     assert_eq!(tick.from().as_str(), "EUR");
+
+    match block_on(async_client.execute(&GetStatus)).unwrap_err() {
+      HttpClientError::Decode(failed) => {
+        assert_eq!(failed.response().status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(failed.response().status_code(), 429);
+        assert_eq!(
+          failed.response().retry_after(),
+          Some(Duration::from_secs(7))
+        );
+        assert_eq!(failed.response().body(), err_body);
+        match failed.error() {
+          DecodeError::Api(api) => {
+            assert!(api.is_rate_limit());
+            assert_eq!(api.error(), "Too Many Requests");
+            assert_eq!(api.detail(), "Rate limit exceeded");
+            assert_eq!(api.request_id(), Some("req-ostium-async-429"));
+          }
+          other => panic!("expected async 429 Api error, got {other:?}"),
+        }
+      }
+      other => panic!("expected async Decode error, got {other:?}"),
+    }
+
     let async_reqs = async_client.transport().take_requests();
     assert_eq!(
       async_reqs[0].url(),
       "https://meta.ostium.example/PricePublish/latest-price?asset=EURUSD"
     );
+  }
+
+  #[test]
+  fn sync_and_async_http_preserve_html_error_responses() {
+    let html_202 = b"<!doctype html><html><body>Challenge required</body></html>";
+    let html_200 = b"<html><body>Maintenance page</body></html>";
+    let html_403 = b"<html><title>403 Forbidden</title><body>Access denied</body></html>";
+
+    let build_responses = || {
+      vec![
+        Ok(raw_response_with_headers(
+          202,
+          html_headers("text/html; charset=utf-8", "req-waf-202"),
+          html_202,
+        )),
+        Ok(raw_response_with_headers(
+          200,
+          html_headers("text/html", "req-html-200"),
+          html_200,
+        )),
+        Ok(raw_response_with_headers(
+          403,
+          html_headers("text/html", "req-fw-403"),
+          html_403,
+        )),
+      ]
+    };
+
+    let sync_client =
+      SyncHttpClient::official(ChainId::ArbitrumOne, MockHttp::new(build_responses()));
+    let async_client =
+      AsyncHttpClient::official(ChainId::ArbitrumOne, MockHttp::new(build_responses()));
+
+    let sync_results = [
+      sync_client.execute(&GetStatus).unwrap_err(),
+      sync_client.execute(&GetStatus).unwrap_err(),
+      sync_client.execute(&GetStatus).unwrap_err(),
+    ];
+    let async_results = [
+      block_on(async_client.execute(&GetStatus)).unwrap_err(),
+      block_on(async_client.execute(&GetStatus)).unwrap_err(),
+      block_on(async_client.execute(&GetStatus)).unwrap_err(),
+    ];
+
+    for results in [sync_results, async_results] {
+      let [err_202, err_200, err_403] = results;
+
+      match err_202 {
+        HttpClientError::Decode(failed) => {
+          assert!(failed.error().is_json());
+          assert_eq!(failed.response().status(), StatusCode::ACCEPTED);
+          assert_eq!(failed.response().status_code(), 202);
+          assert_eq!(
+            failed.response().headers().get(CONTENT_TYPE).unwrap(),
+            "text/html; charset=utf-8"
+          );
+          assert_eq!(
+            failed.response().headers().get("x-request-id").unwrap(),
+            "req-waf-202"
+          );
+          assert_eq!(failed.response().body(), html_202);
+        }
+        other => panic!("expected 202 Decode error, got {other:?}"),
+      }
+
+      match err_200 {
+        HttpClientError::Decode(failed) => {
+          assert!(failed.error().is_json());
+          assert_eq!(failed.response().status(), StatusCode::OK);
+          assert_eq!(failed.response().status_code(), 200);
+          assert_eq!(
+            failed.response().headers().get(CONTENT_TYPE).unwrap(),
+            "text/html"
+          );
+          assert_eq!(
+            failed.response().headers().get("x-request-id").unwrap(),
+            "req-html-200"
+          );
+          assert_eq!(failed.response().body(), html_200);
+        }
+        other => panic!("expected 200 HTML Decode error, got {other:?}"),
+      }
+
+      match err_403 {
+        HttpClientError::Decode(failed) => {
+          assert!(failed.error().is_http_status());
+          assert_eq!(failed.response().status(), StatusCode::FORBIDDEN);
+          assert_eq!(failed.response().status_code(), 403);
+          assert_eq!(
+            failed.response().headers().get(CONTENT_TYPE).unwrap(),
+            "text/html"
+          );
+          assert_eq!(
+            failed.response().headers().get("x-request-id").unwrap(),
+            "req-fw-403"
+          );
+          assert_eq!(failed.response().body(), html_403);
+          let (decode_err, raw) = failed.into_parts();
+          assert!(decode_err.is_http_status());
+          assert_eq!(raw.body(), html_403);
+        }
+        other => panic!("expected 403 HTML Decode error, got {other:?}"),
+      }
+    }
   }
 
   struct MockWs {

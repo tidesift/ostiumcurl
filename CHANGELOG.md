@@ -9,6 +9,11 @@ request, and `release.yml` publishes the released section as the GitHub Release 
 
 ## Unreleased
 
+### Changed
+
+- **Breaking (`ostiumcurl`):** `SyncHttpClient::execute`, `SyncHttpClient::execute_with_codec`, `AsyncHttpClient::execute`, and `AsyncHttpClient::execute_with_codec` now return `Result<http::Response<Op::Response>, HttpClientError<T::Error>>` (call `.into_body()` for the decoded value), preserving HTTP status, version, and response headers on success.
+- **Breaking (`ostiumcurl`):** `HttpClientError::Decode` now wraps `FailedResponse<DecodeError>` instead of bare `DecodeError`, preserving the full raw HTTP response (status, headers including `Retry-After` and `x-request-id`, and raw body bytes) on decode failures; bare `DecodeError` no longer converts directly into `HttpClientError`. Re-export `FailedResponse` from `ostiumcurl` and `ostiumcurl::http`.
+
 ### Added
 
 - Initialize the three-crate `ostiumcurl` workspace (`ostiumcurl-types`, `ostiumcurl-proto`, `ostiumcurl`) and CI workflows.

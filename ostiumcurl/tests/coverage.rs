@@ -13,6 +13,7 @@ use std::{collections::VecDeque, sync::Mutex};
 #[cfg(any(feature = "ureq", feature = "reqwest"))]
 use ostiumcurl::transport::HttpClientOptions;
 use ostiumcurl::{
+  FailedResponse,
   http::{AsyncHttpClient, HttpClientError, SyncHttpClient, build_raw_request},
   proto::{
     AuthRequirement, DecodeError, DefaultJsonCodec, EncodeError, EncodedBody, EncodedRequest,
@@ -358,16 +359,16 @@ fn http_clients_all_operations_hosts_headers_and_error_paths() {
   assert_eq!(sync_client.endpoints().chain_id(), ChainId::ArbitrumOne);
   let _ = sync_client.transport_mut();
 
-  assert!(
-    sync_client
-      .execute_with_codec(&GetStatus, &DefaultJsonCodec::default())
-      .unwrap()
-      .is_healthy()
-  );
+  let status_resp = sync_client
+    .execute_with_codec(&GetStatus, &DefaultJsonCodec::default())
+    .unwrap();
+  assert_eq!(status_resp.status(), StatusCode::OK);
+  assert!(status_resp.into_body().is_healthy());
   assert_eq!(
     sync_client
       .execute(&GetPairs::new().with_chain_id(ChainId::ArbitrumOne))
       .unwrap()
+      .into_body()
       .pairs()
       .len(),
     1
@@ -376,15 +377,25 @@ fn http_clients_all_operations_hosts_headers_and_error_paths() {
     sync_client
       .execute(&GetMarketHours)
       .unwrap()
+      .into_body()
       .schedule_for_pair(&PairSymbol::from_static("BTC-USD"))
       .unwrap()
       .is_always_open()
   );
-  assert_eq!(sync_client.execute(&GetPrices).unwrap().prices().len(), 1);
+  assert_eq!(
+    sync_client
+      .execute(&GetPrices)
+      .unwrap()
+      .into_body()
+      .prices()
+      .len(),
+    1
+  );
   assert_eq!(
     sync_client
       .execute(&GetPairPrice::new(PairSymbol::from_static("BTC-USD")))
       .unwrap()
+      .into_body()
       .price()
       .pair(),
     &PairSymbol::from_static("BTC-USD")
@@ -395,7 +406,15 @@ fn http_clients_all_operations_hosts_headers_and_error_paths() {
     TimestampSec::new(1_734_048_000),
     OhlcResolution::Min60,
   ));
-  assert_eq!(sync_client.execute(&ohlc_op).unwrap().data().len(), 1);
+  assert_eq!(
+    sync_client
+      .execute(&ohlc_op)
+      .unwrap()
+      .into_body()
+      .data()
+      .len(),
+    1
+  );
   assert!(
     sync_client
       .execute(&GetDepthQuote::new(
@@ -403,24 +422,31 @@ fn http_clients_all_operations_hosts_headers_and_error_paths() {
         Decimal::from(10_000_u32),
       ))
       .unwrap()
+      .into_body()
       .is_ask_executable()
   );
   assert_eq!(
     sync_client
       .execute(&GetDepthLadder::new(PairSymbol::from_static("BTC-USD")).with_steps(20))
       .unwrap()
+      .into_body()
       .asks()
       .len(),
     1
   );
   assert_eq!(
-    sync_client.execute(&GetLegacyLatestPrices).unwrap().len(),
+    sync_client
+      .execute(&GetLegacyLatestPrices)
+      .unwrap()
+      .into_body()
+      .len(),
     1
   );
   assert_eq!(
     sync_client
       .execute(&GetLegacyLatestPrice::new("EURUSD"))
       .unwrap()
+      .into_body()
       .to()
       .as_str(),
     "USD"
@@ -429,6 +455,7 @@ fn http_clients_all_operations_hosts_headers_and_error_paths() {
     sync_client
       .execute(&GetTrades::new(trader).with_chain_id(ChainId::ArbitrumOne))
       .unwrap()
+      .into_body()
       .trades()
       .is_empty()
   );
@@ -436,6 +463,7 @@ fn http_clients_all_operations_hosts_headers_and_error_paths() {
     sync_client
       .execute(&GetLimits::new(trader))
       .unwrap()
+      .into_body()
       .limits()
       .is_empty()
   );
@@ -447,6 +475,7 @@ fn http_clients_all_operations_hosts_headers_and_error_paths() {
           .with_order_action(OrderAction::Open)
       )
       .unwrap()
+      .into_body()
       .orders()
       .is_empty()
   );
@@ -457,6 +486,7 @@ fn http_clients_all_operations_hosts_headers_and_error_paths() {
           .with_chain_id(ChainId::ArbitrumOne)
       )
       .unwrap()
+      .into_body()
       .data()
       .is_some()
   );
@@ -476,7 +506,13 @@ fn http_clients_all_operations_hosts_headers_and_error_paths() {
         HexBytes::from_static("0xabcd"),
       )),
   );
-  assert!(sync_client.execute(&onboard_op).unwrap().is_confirmed());
+  assert!(
+    sync_client
+      .execute(&onboard_op)
+      .unwrap()
+      .into_body()
+      .is_confirmed()
+  );
 
   let open_intent = OpenIntent::new(
     UsdcAmount6::new(50_000_000),
@@ -499,13 +535,32 @@ fn http_clients_all_operations_hosts_headers_and_error_paths() {
     open_intent,
     HexBytes::from(sig65),
   ));
-  assert!(sync_client.execute(&open_op).unwrap().is_filled());
+  assert!(
+    sync_client
+      .execute(&open_op)
+      .unwrap()
+      .into_body()
+      .is_filled()
+  );
 
   // Error path 1: 503 stale Framework API error with x-request-id enrichment.
   let stale_err = sync_client.execute(&GetPrices).unwrap_err();
   assert!(!stale_err.to_string().is_empty());
-  match stale_err {
-    HttpClientError::Decode(DecodeError::Api(api)) => {
+  let stale_failed: FailedResponse<DecodeError> = match stale_err {
+    HttpClientError::Decode(failed) => failed,
+    other => panic!("expected stale Decode error, got {other:?}"),
+  };
+  assert_eq!(stale_failed.response().status_code(), 503);
+  assert_eq!(
+    stale_failed
+      .response()
+      .headers()
+      .get("x-request-id")
+      .unwrap(),
+    "req-stale-1"
+  );
+  match stale_failed.error() {
+    DecodeError::Api(api) => {
       assert!(api.is_stale_prices());
       assert_eq!(api.request_id(), Some("req-stale-1"));
     }
@@ -514,24 +569,38 @@ fn http_clients_all_operations_hosts_headers_and_error_paths() {
 
   // Error path 2: 502 OHLC UpstreamProxy error without x-request-id.
   match sync_client.execute(&ohlc_op).unwrap_err() {
-    HttpClientError::Decode(DecodeError::Api(api)) => {
-      assert!(api.body().is_upstream_proxy());
-      assert_eq!(api.request_id(), None);
+    HttpClientError::Decode(failed) => {
+      assert_eq!(failed.response().status_code(), 502);
+      match failed.error() {
+        DecodeError::Api(api) => {
+          assert!(api.body().is_upstream_proxy());
+          assert_eq!(api.request_id(), None);
+        }
+        other => panic!("expected UpstreamProxy error, got {other:?}"),
+      }
     }
-    other => panic!("expected UpstreamProxy error, got {other:?}"),
+    other => panic!("expected Decode error, got {other:?}"),
   }
 
   // Error path 3: Unstructured non-2xx HTTP status.
-  assert!(matches!(
-    sync_client.execute(&GetStatus).unwrap_err(),
-    HttpClientError::Decode(DecodeError::HttpStatus(_))
-  ));
+  match sync_client.execute(&GetStatus).unwrap_err() {
+    HttpClientError::Decode(failed) => {
+      assert_eq!(failed.response().status_code(), 502);
+      assert_eq!(failed.response().body(), b"Bad Gateway");
+      assert!(failed.error().is_http_status());
+    }
+    other => panic!("expected HttpStatus Decode error, got {other:?}"),
+  }
 
   // Error path 4: Malformed 200 JSON.
-  assert!(matches!(
-    sync_client.execute(&GetStatus).unwrap_err(),
-    HttpClientError::Decode(DecodeError::Json(_))
-  ));
+  match sync_client.execute(&GetStatus).unwrap_err() {
+    HttpClientError::Decode(failed) => {
+      assert_eq!(failed.response().status_code(), 200);
+      assert_eq!(failed.response().body(), b"not-json");
+      assert!(failed.error().is_json());
+    }
+    other => panic!("expected Json Decode error, got {other:?}"),
+  }
 
   // Error path 5: Encode validation failure before transport.
   assert!(
@@ -571,17 +640,26 @@ fn http_clients_all_operations_hosts_headers_and_error_paths() {
   );
   let _ = async_client.transport_mut();
 
-  assert!(
-    block_on(async_client.execute_with_codec(&GetStatus, &DefaultJsonCodec::default()))
-      .unwrap()
-      .is_healthy()
-  );
+  let async_status_resp =
+    block_on(async_client.execute_with_codec(&GetStatus, &DefaultJsonCodec::default())).unwrap();
+  assert_eq!(async_status_resp.status(), StatusCode::OK);
+  assert!(async_status_resp.into_body().is_healthy());
   match block_on(async_client.execute(&GetStatus)).unwrap_err() {
-    HttpClientError::Decode(DecodeError::Api(api)) => {
-      assert!(api.is_auth_error());
-      assert_eq!(api.request_id(), Some("req-auth-9"));
+    HttpClientError::Decode(failed) => {
+      assert_eq!(failed.response().status_code(), 403);
+      assert_eq!(
+        failed.response().headers().get("x-request-id").unwrap(),
+        "req-auth-9"
+      );
+      match failed.error() {
+        DecodeError::Api(api) => {
+          assert!(api.is_auth_error());
+          assert_eq!(api.request_id(), Some("req-auth-9"));
+        }
+        other => panic!("expected 403 Api error, got {other:?}"),
+      }
     }
-    other => panic!("expected 403 Api error, got {other:?}"),
+    other => panic!("expected Decode error, got {other:?}"),
   }
   assert!(
     block_on(async_client.execute(&GetStatus))
