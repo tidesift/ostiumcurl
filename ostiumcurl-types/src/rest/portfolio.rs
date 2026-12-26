@@ -236,8 +236,17 @@ pub struct RestingOrder {
   /// Leverage multiple.
   #[cfg_attr(feature = "serde", serde(default))]
   leverage: Option<Decimal>,
-  /// On-chain order identifier (quoted unsigned integer string).
-  order_id: StringU64,
+  /// On-chain order identifier once execution is linked (`None` when empty `""` or absent on
+  /// active resting orders).
+  #[cfg_attr(
+    feature = "serde",
+    serde(
+      default,
+      skip_serializing_if = "Option::is_none",
+      with = "crate::utils::serde::opt_string_u64_or_empty"
+    )
+  )]
+  order_id: Option<StringU64>,
   /// Optional subgraph uniqueness key.
   #[view(get(const = false))]
   #[cfg_attr(

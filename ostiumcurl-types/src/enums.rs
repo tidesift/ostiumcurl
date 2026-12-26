@@ -451,13 +451,13 @@ impl WsAckFor {
 
 closed_str_enum_impls!(WsAckFor, ParseEnumError);
 
-/// On-chain `IOstiumTradingCallbacks.CancelReason` (16 documented Solidity variants plus open
-/// `Other(u8)` for forward compatibility with future contract upgrades).
+/// On-chain `IOstiumTradingCallbacks.CancelReason` (16 documented Solidity `uint8` variants,
+/// subgraph-emitted `"TIMEOUT"` for timed-out market orders, plus open `Other(u8)` for forward
+/// compatibility with future contract upgrades).
 ///
-/// Serializes known variants as their canonical uppercase Solidity names (`"NONE"`,
-/// `"MARKET_CLOSED"`, etc.) and unknown `Other(code)` values as `u8`. Deserializes from either
-/// canonical uppercase names or `u8` discriminants; unknown discriminants are rejected under
-/// `strict-serde`.
+/// Serializes known variants as their canonical uppercase names (`"NONE"`, `"MARKET_CLOSED"`,
+/// `"TIMEOUT"`, etc.) and unknown `Other(code)` values as `u8`. Deserializes from either canonical
+/// uppercase names or `u8` discriminants; unknown discriminants are rejected under `strict-serde`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
 #[view(
   view = copy,
@@ -501,6 +501,11 @@ pub enum CancelReason {
   CloseDayTradeNotAllowed,
   /// Trade parameters or identifier did not match (`15`, `"WRONG_TRADE"`).
   WrongTrade,
+  /// Pending market order timed out before oracle fulfillment (`"TIMEOUT"`).
+  ///
+  /// Emitted by the Ostium subgraph from `OstiumTrading` timeout refund events rather than a
+  /// Solidity `CancelReason` `uint8` discriminant, so [`Self::as_u8`] returns `None`.
+  Timeout,
   /// Unrecognized future Solidity `uint8` discriminant (rejected under `strict-serde`).
   Other(u8),
 }
@@ -530,31 +535,33 @@ impl CancelReason {
     }
   }
 
-  /// Returns the Solidity ABI `uint8` discriminant.
+  /// Returns the Solidity ABI `uint8` discriminant, or `None` for subgraph-only variants such as
+  /// [`CancelReason::Timeout`].
   #[inline]
-  pub const fn as_u8(self) -> u8 {
+  pub const fn as_u8(self) -> Option<u8> {
     match self {
-      Self::None => 0,
-      Self::Paused => 1,
-      Self::MarketClosed => 2,
-      Self::Slippage => 3,
-      Self::TpReached => 4,
-      Self::SlReached => 5,
-      Self::ExposureLimits => 6,
-      Self::PriceImpact => 7,
-      Self::MaxLeverage => 8,
-      Self::NoTrade => 9,
-      Self::UnderLiquidation => 10,
-      Self::NotHit => 11,
-      Self::GainLoss => 12,
-      Self::DayTradeNotAllowed => 13,
-      Self::CloseDayTradeNotAllowed => 14,
-      Self::WrongTrade => 15,
-      Self::Other(code) => code,
+      Self::None => Some(0),
+      Self::Paused => Some(1),
+      Self::MarketClosed => Some(2),
+      Self::Slippage => Some(3),
+      Self::TpReached => Some(4),
+      Self::SlReached => Some(5),
+      Self::ExposureLimits => Some(6),
+      Self::PriceImpact => Some(7),
+      Self::MaxLeverage => Some(8),
+      Self::NoTrade => Some(9),
+      Self::UnderLiquidation => Some(10),
+      Self::NotHit => Some(11),
+      Self::GainLoss => Some(12),
+      Self::DayTradeNotAllowed => Some(13),
+      Self::CloseDayTradeNotAllowed => Some(14),
+      Self::WrongTrade => Some(15),
+      Self::Timeout => None,
+      Self::Other(code) => Some(code),
     }
   }
 
-  /// Returns the canonical Solidity enum name, or `None` for [`CancelReason::Other`].
+  /// Returns the canonical wire enum name, or `None` for [`CancelReason::Other`].
   #[inline]
   pub const fn as_str(self) -> Option<&'static str> {
     match self {
@@ -574,6 +581,7 @@ impl CancelReason {
       Self::DayTradeNotAllowed => Some("DAY_TRADE_NOT_ALLOWED"),
       Self::CloseDayTradeNotAllowed => Some("CLOSE_DAY_TRADE_NOT_ALLOWED"),
       Self::WrongTrade => Some("WRONG_TRADE"),
+      Self::Timeout => Some("TIMEOUT"),
       Self::Other(_) => None,
     }
   }
@@ -596,6 +604,7 @@ impl CancelReason {
       "DAY_TRADE_NOT_ALLOWED" => Ok(Self::DayTradeNotAllowed),
       "CLOSE_DAY_TRADE_NOT_ALLOWED" => Ok(Self::CloseDayTradeNotAllowed),
       "WRONG_TRADE" => Ok(Self::WrongTrade),
+      "TIMEOUT" => Ok(Self::Timeout),
       _ => Err(ParseEnumError::new("CancelReason")),
     }
   }
@@ -608,18 +617,25 @@ impl From<u8> for CancelReason {
   }
 }
 
-impl From<CancelReason> for u8 {
+impl TryFrom<CancelReason> for u8 {
+  type Error = ParseEnumError;
+
   #[inline]
-  fn from(reason: CancelReason) -> Self {
-    reason.as_u8()
+  fn try_from(reason: CancelReason) -> Result<Self, Self::Error> {
+    reason
+      .as_u8()
+      .ok_or_else(|| ParseEnumError::new("CancelReason"))
   }
 }
 
 impl fmt::Display for CancelReason {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match self.as_str() {
-      Some(s) => f.write_str(s),
-      None => write!(f, "OTHER({})", self.as_u8()),
+    match *self {
+      Self::Other(code) => write!(f, "OTHER({code})"),
+      other => match other.as_str() {
+        Some(s) => f.write_str(s),
+        None => unreachable!(),
+      },
     }
   }
 }
@@ -672,9 +688,12 @@ const _: () = {
   impl Serialize for CancelReason {
     #[inline]
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-      match self.as_str() {
-        Some(name) => serializer.serialize_str(name),
-        None => serializer.serialize_u8(self.as_u8()),
+      match *self {
+        Self::Other(code) => serializer.serialize_u8(code),
+        other => match other.as_str() {
+          Some(name) => serializer.serialize_str(name),
+          None => unreachable!(),
+        },
       }
     }
   }
@@ -840,6 +859,8 @@ pub enum SubgraphOrderType {
   Stop,
   /// Collateral withdrawal order (`"REMOVE_COLLATERAL"`).
   RemoveCollateral,
+  /// Collateral top-up order (`"TOP_UP_COLLATERAL"`).
+  TopUpCollateral,
   /// Unrecognized future order type (rejected under `strict-serde`).
   Other(Utf8Bytes),
 }
@@ -854,6 +875,7 @@ impl SubgraphOrderType {
       Self::Limit => "Limit",
       Self::Stop => "Stop",
       Self::RemoveCollateral => "REMOVE_COLLATERAL",
+      Self::TopUpCollateral => "TOP_UP_COLLATERAL",
       Self::Other(s) => s.as_str(),
     }
   }
@@ -864,6 +886,7 @@ impl SubgraphOrderType {
       "Limit" => Some(Self::Limit),
       "Stop" => Some(Self::Stop),
       "REMOVE_COLLATERAL" => Some(Self::RemoveCollateral),
+      "TOP_UP_COLLATERAL" => Some(Self::TopUpCollateral),
       _ => None,
     }
   }
@@ -891,6 +914,8 @@ pub enum OrderAction {
   Liquidation,
   /// Collateral withdrawn (`"RemoveCollateral"`).
   RemoveCollateral,
+  /// Collateral added to an open position (`"TopUpCollateral"`).
+  TopUpCollateral,
   /// Intraday day-trade auto-close (`"CloseDayTrade"`).
   CloseDayTrade,
   /// Unrecognized future order action (rejected under `strict-serde`).
@@ -909,6 +934,7 @@ impl OrderAction {
       Self::StopLoss => "StopLoss",
       Self::Liquidation => "Liquidation",
       Self::RemoveCollateral => "RemoveCollateral",
+      Self::TopUpCollateral => "TopUpCollateral",
       Self::CloseDayTrade => "CloseDayTrade",
       Self::Other(s) => s.as_str(),
     }
@@ -922,6 +948,7 @@ impl OrderAction {
       "StopLoss" => Some(Self::StopLoss),
       "Liquidation" => Some(Self::Liquidation),
       "RemoveCollateral" => Some(Self::RemoveCollateral),
+      "TopUpCollateral" => Some(Self::TopUpCollateral),
       "CloseDayTrade" => Some(Self::CloseDayTrade),
       _ => None,
     }
